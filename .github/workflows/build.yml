@@ -1,0 +1,44 @@
+name: Build and validate
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DMACROSHRUB_CORE_ONLY=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, target: Win64}
+          - {os: macos-latest, target: MacOS}
+          - {os: macos-latest, target: iOS}
+          - {os: ubuntu-latest, target: Android32}
+          - {os: ubuntu-latest, target: Android64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        with:
+          sdk: v6.1.0
+          bindings-ref: 0458ad657dd4ff7ba5c9da85dee38c6fc82dc1ed
+          combine: true
+          target: ${{ matrix.target }}
+  package:
+    needs: [core, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod/combine@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        id: combine
+        with:
+          zstd: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacroShrub-development
+          path: ${{ steps.combine.outputs.build-output }}
