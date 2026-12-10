@@ -38,6 +38,10 @@ jobs:
         id: combine
         with:
           zstd: false
+      - name: Validate archive and all binary architectures
+        env:
+          BUILD_OUTPUT: ${{ steps.combine.outputs.build-output }}
+        run: python tools/validate_package.py "$BUILD_OUTPUT"/*.geode
       - uses: actions/upload-artifact@v4
         with:
           name: MacroShrub-development

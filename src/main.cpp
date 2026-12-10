@@ -2,6 +2,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GJGameLevel.hpp>
+#include <Geode/modify/GameStatsManager.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -24,6 +25,11 @@ struct Session {
         if (!p) return;
         if (!protectedAttempt) originalTest=p->m_isTestMode;
         protectedAttempt=true; p->m_isTestMode=true;
+        if(!p->getChildByID("shrub-protected")) {
+            auto label=CCLabelBMFont::create("Protected attempt","chatFont.fnt");
+            label->setID("shrub-protected");label->setScale(.45f);label->setPosition({80,42});
+            label->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));p->addChild(label,100);
+        }
     }
     void stop() { mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
@@ -64,12 +70,13 @@ class Manager : public Popup {
     CCLabelBMFont* status=nullptr;
     std::vector<std::filesystem::path> files;
     size_t selected=0;
+    TextInput* filename=nullptr;
     void refresh() {
         auto const& s=session;
         std::string mode=s.mode==Mode::Record?"Recording":s.mode==Mode::Play?"Playback":"Idle";
         status->setString(fmt::format("{} | {} inputs | {}x{}\nLevel {} | {}\n{}",mode,s.replay.inputs.size(),s.speed,s.stepping?" | Step":"",s.replay.level,
             s.protectedAttempt?"Protected attempt":"Unassisted",
-            files.empty()?"No saved macros":files[selected].filename().string()).c_str());
+            s.error.empty()?(files.empty()?"No saved macros":files[selected].filename().string()):s.error).c_str());
     }
     void button(char const* text,float x,float y,SEL_MenuHandler action) {
         auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create(text),this,action);
@@ -106,10 +113,25 @@ class Manager : public Popup {
         }
     }); }
     void saveMacro(CCObject*) { attempt([&]{save();scan();}); }
-    void loadMacro(CCObject*) { attempt([&]{if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);}); }
+    void loadMacro(CCObject*) { attempt([&]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before loading a different macro");if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);}); }
     void speed(CCObject*) { auto& s=session;s.speed=s.speed==1.f?.5f:s.speed==.5f?.25f:1.f;if(s.speed!=1.f)s.protect(PlayLayer::get());refresh(); }
     void stepping(CCObject*) { auto& s=session;s.stepping=!s.stepping;s.pendingSteps=0;if(s.stepping)s.protect(PlayLayer::get());refresh(); }
     void edit(CCObject*) { if(session.mode!=Mode::Idle) {alert("Stop recording or playback before editing");return;} if(auto p=Editor::create()) p->show(); }
+    std::filesystem::path selectedFile() {if(files.empty())throw std::runtime_error("No macro selected");return files[selected];}
+    std::filesystem::path namedPath() {
+        auto name=filename->getString();
+        if(name.empty() || name.size()>80 || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-")!=std::string::npos)
+            throw std::runtime_error("Use 1-80 letters, numbers, spaces, underscores or hyphens");
+        auto path=directory()/(name+".shrub");if(std::filesystem::exists(path))throw std::runtime_error("That name already exists");return path;
+    }
+    void renameMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::rename(source,dest);scan();});}
+    void duplicateMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::copy_file(source,dest);scan();});}
+    void deleteMacro(CCObject*) {attempt([&]{
+        auto source=selectedFile();auto trash=directory()/"Trash";std::filesystem::create_directories(trash);
+        auto dest=trash/source.filename();if(std::filesystem::exists(dest))dest+=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        std::filesystem::rename(source,dest);scan();
+    });}
+    void search(CCObject*) {attempt([&]{scan();auto query=filename->getString();std::erase_if(files,[&](auto const&p){return p.stem().string().find(query)==std::string::npos;});});}
     void next(CCObject*) { if(!files.empty()) selected=(selected+1)%files.size(); refresh(); }
     void previous(CCObject*) { if(!files.empty()) selected=(selected+files.size()-1)%files.size(); refresh(); }
     void scan() {
@@ -120,11 +142,16 @@ class Manager : public Popup {
 public:
     static Manager* create() {
         auto p=new Manager;
-        if(p->init(360,270)) {p->autorelease();p->setup();return p;}
+        if(p->init(360,310)) {p->autorelease();p->setup();return p;}
         delete p;return nullptr;
     }
     void setup() {
         setTitle("MacroShrub - Development");
+        filename=TextInput::create(290,"Macro name / search");filename->setPosition({180,250});m_mainLayer->addChild(filename);
+        button("Rename",48,220,menu_selector(Manager::renameMacro));
+        button("Copy",140,220,menu_selector(Manager::duplicateMacro));
+        button("Trash",225,220,menu_selector(Manager::deleteMacro));
+        button("Search",310,220,menu_selector(Manager::search));
         status=CCLabelBMFont::create("","chatFont.fnt");status->setScale(.65f);
         status->setPosition({180,153});m_mainLayer->addChild(status);
         button("Record",65,96,menu_selector(Manager::record));
@@ -165,7 +192,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         if(s.mode==shrub::Mode::Play && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this)) return;
         if(s.mode==shrub::Mode::Record && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && button>=1 && button<=3) {
             if(s.replay.inputs.size()<65536) s.replay.inputs.push_back({m_gameState.m_currentProgress,uint8_t(!player1),uint8_t(button-1),down});
-            else {s.stop();s.error="Recording capacity reached";}
+            else {s.error="Recording capacity reached; stop and save before continuing";}
         }
         GJBaseGameLayer::handleButton(down,button,player1);
     }
@@ -216,7 +243,7 @@ class $modify(ShrubPlay,PlayLayer) {
         auto& s=shrub::session;
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
-        if(!carryProtection)s.protectedAttempt=false;
+        if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
         s.frame=0;s.cursor=0;
         if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();}
@@ -245,3 +272,35 @@ class $modify(ShrubLevel,GJGameLevel) {
         GJGameLevel::savePercentage(percent,practice,clicks,attempts,valid);
     }
 };
+
+namespace shrub {
+bool protectedGameplay() {return session.protectedAttempt && PlayLayer::get();}
+}
+class $modify(ShrubStats,GameStatsManager) {
+    void completedLevel(GJGameLevel* level) {
+        if(shrub::protectedGameplay() && PlayLayer::get()->m_level==level)return;
+        GameStatsManager::completedLevel(level);
+    }
+    void incrementStat(char const* key,int amount) {
+        if(shrub::protectedGameplay())return;
+        GameStatsManager::incrementStat(key,amount);
+    }
+    void incrementChallenge(GJChallengeType type,int amount) {
+        if(shrub::protectedGameplay())return;
+        GameStatsManager::incrementChallenge(type,amount);
+    }
+    void storeUserCoin(char const* key) {
+        if(shrub::protectedGameplay())return;
+        GameStatsManager::storeUserCoin(key);
+    }
+};
+$on_mod(Loaded) {
+    listenForSettingChanges<bool>("safe-mode",[](bool enabled){if(enabled)shrub::session.protect(PlayLayer::get());});
+    listenForSettingChanges<bool>("auto-safe-mode",[](bool enabled){
+        auto& s=shrub::session;
+        if(enabled && (s.mode!=shrub::Mode::Idle || s.stepping || s.speed!=1.f))s.protect(PlayLayer::get());
+    });
+    listenForSettingChanges<bool>("hide-indicators",[](bool hidden){
+        if(auto p=PlayLayer::get()){if(auto panel=p->getChildByID("shrub-controls"))panel->setVisible(!hidden);if(auto label=p->getChildByID("shrub-protected"))label->setVisible(!hidden);}
+    });
+}
