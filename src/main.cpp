@@ -6,6 +6,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
+#include <Geode/utils/async.hpp>
 #include "core/replay.hpp"
 #include <fstream>
 #include <chrono>
@@ -55,7 +56,7 @@ void save() {
 }
 void load(std::filesystem::path const& path) {
     auto size=std::filesystem::file_size(path);
-    if(size>90000028) throw std::runtime_error("Macro exceeds size limit");
+    if(size>90001100) throw std::runtime_error("Macro exceeds size limit");
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
     std::ifstream in(path,std::ios::binary);
     if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size)))
@@ -90,6 +91,8 @@ class Manager : public Popup {
             if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("CBF substep recording is not validated in this development build");
         if(!session.replay.inputs.empty()) save();
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
+        session.replay.levelName=p->m_level->m_levelName.c_str();
+        session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         session.replay.inputs.reserve(65536); session.mode=Mode::Record;
         p->resetLevelFromStart();
     }); }
@@ -132,6 +135,33 @@ class Manager : public Popup {
         std::filesystem::rename(source,dest);scan();
     });}
     void search(CCObject*) {attempt([&]{scan();auto query=filename->getString();std::erase_if(files,[&](auto const&p){return p.stem().string().find(query)==std::string::npos;});});}
+    void importMacro(CCObject*) {
+        if(session.mode!=Mode::Idle){alert("Stop before importing");return;}
+        async::spawn(file::pick(file::PickMode::OpenFile,file::FilePickOptions{
+            .filters={{.description="MacroShrub replay",.files={"*.shrub"}}}
+        }),[](file::PickResult result){
+            if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
+            try{
+                if(session.mode!=Mode::Idle)throw std::runtime_error("Recording started while the picker was open; import cancelled");
+                if(!session.replay.inputs.empty())save();
+                load(std::filesystem::path(result.unwrap()->string()));save();alert("Macro imported. Reopen the manager to refresh the list.");
+            }catch(std::exception const&e){alert(e.what());}
+        });
+    }
+    void exportMacro(CCObject*) {attempt([&]{
+        auto bytes=precision::encode(session.replay);
+        async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{
+            .filters={{.description="MacroShrub replay",.files={"*.shrub"}}}
+        }),[bytes=std::move(bytes)](file::PickResult result){
+            if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
+            try{
+                auto path=std::filesystem::path(result.unwrap()->string());
+                if(std::filesystem::exists(path))throw std::runtime_error("Export destination exists; choose a new filename");
+                std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<char const*>(bytes.data()),std::streamsize(bytes.size()));
+                out.close();if(!out)throw std::runtime_error("Export failed; check storage space");
+            }catch(std::exception const&e){alert(e.what());}
+        });
+    });}
     void next(CCObject*) { if(!files.empty()) selected=(selected+1)%files.size(); refresh(); }
     void previous(CCObject*) { if(!files.empty()) selected=(selected+files.size()-1)%files.size(); refresh(); }
     void scan() {
@@ -147,6 +177,7 @@ public:
     }
     void setup() {
         setTitle("MacroShrub - Development");
+        auto win=CCDirector::sharedDirector()->getWinSize();m_mainLayer->setScale(std::min({1.f,(win.width-20.f)/360.f,(win.height-20.f)/310.f}));
         filename=TextInput::create(290,"Macro name / search");filename->setPosition({180,250});m_mainLayer->addChild(filename);
         button("Rename",48,220,menu_selector(Manager::renameMacro));
         button("Copy",140,220,menu_selector(Manager::duplicateMacro));
@@ -160,8 +191,10 @@ public:
         button("Save copy",95,58,menu_selector(Manager::saveMacro));
         button("Load",250,58,menu_selector(Manager::loadMacro));
         button("Editor",180,25,menu_selector(Manager::edit));
-        button("Speed",95,195,menu_selector(Manager::speed));
-        button("Step mode",270,195,menu_selector(Manager::stepping));
+        button("Speed",45,195,menu_selector(Manager::speed));
+        button("Import",135,195,menu_selector(Manager::importMacro));
+        button("Export",225,195,menu_selector(Manager::exportMacro));
+        button("Step",315,195,menu_selector(Manager::stepping));
         button("<",35,25,menu_selector(Manager::previous));
         button(">",325,25,menu_selector(Manager::next));
         attempt([&]{scan();});
@@ -218,7 +251,12 @@ class $modify(ShrubPlay,PlayLayer) {
         auto menu=CCMenu::create();menu->setPosition({0,0});menu->setID("shrub-controls");
         auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create("Step"),this,menu_selector(ShrubPlay::step));
         item->setScale(.45f);item->setPosition({30,20});menu->addChild(item);
-        menu->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));addChild(menu,100);
+        menu->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));
+        menu->setScale(static_cast<float>(Mod::get()->getSettingValue<double>("panel-scale")));
+        menu->setOpacity(static_cast<GLubyte>(Mod::get()->getSettingValue<int64_t>("panel-opacity")));
+        auto win=CCDirector::sharedDirector()->getWinSize();
+        menu->setPosition({std::min(float(Mod::get()->getSettingValue<int64_t>("panel-x")),win.width-65.f),std::min(float(Mod::get()->getSettingValue<int64_t>("panel-y")),win.height-55.f)});
+        addChild(menu,100);
         return true;
     }
     void step(CCObject*) {
