@@ -18,13 +18,14 @@ struct Session {
     size_t cursor=0;
     bool injecting=false, protectedAttempt=false, originalTest=false;
     uint64_t frame=0;
+    bool stepping=false; unsigned pendingSteps=0; float speed=1.f;
     std::string error;
     void protect(PlayLayer* p) {
         if (!p) return;
         if (!protectedAttempt) originalTest=p->m_isTestMode;
         protectedAttempt=true; p->m_isTestMode=true;
     }
-    void stop() { mode=Mode::Idle; cursor=0; }
+    void stop() { mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
 void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",message,"OK")->show(); }
@@ -56,6 +57,9 @@ void load(std::filesystem::path const& path) {
     auto replay=precision::decode(bytes);
     session.stop(); session.replay=std::move(replay);
 }
+}
+#include "editor.hpp"
+namespace shrub {
 class Manager : public Popup {
     CCLabelBMFont* status=nullptr;
     std::vector<std::filesystem::path> files;
@@ -63,7 +67,7 @@ class Manager : public Popup {
     void refresh() {
         auto const& s=session;
         std::string mode=s.mode==Mode::Record?"Recording":s.mode==Mode::Play?"Playback":"Idle";
-        status->setString(fmt::format("{} | {} inputs\nLevel {} | {}\n{}",mode,s.replay.inputs.size(),s.replay.level,
+        status->setString(fmt::format("{} | {} inputs | {}x{}\nLevel {} | {}\n{}",mode,s.replay.inputs.size(),s.speed,s.stepping?" | Step":"",s.replay.level,
             s.protectedAttempt?"Protected attempt":"Unassisted",
             files.empty()?"No saved macros":files[selected].filename().string()).c_str());
     }
@@ -75,6 +79,8 @@ class Manager : public Popup {
     void record(CCObject*) { attempt([&]{
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
         if(session.mode==Mode::Record) {save();session.stop();return;}
+        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
+            if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("CBF substep recording is not validated in this development build");
         if(!session.replay.inputs.empty()) save();
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
         session.replay.inputs.reserve(65536); session.mode=Mode::Record;
@@ -101,6 +107,9 @@ class Manager : public Popup {
     }); }
     void saveMacro(CCObject*) { attempt([&]{save();scan();}); }
     void loadMacro(CCObject*) { attempt([&]{if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);}); }
+    void speed(CCObject*) { auto& s=session;s.speed=s.speed==1.f?.5f:s.speed==.5f?.25f:1.f;if(s.speed!=1.f)s.protect(PlayLayer::get());refresh(); }
+    void stepping(CCObject*) { auto& s=session;s.stepping=!s.stepping;s.pendingSteps=0;if(s.stepping)s.protect(PlayLayer::get());refresh(); }
+    void edit(CCObject*) { if(session.mode!=Mode::Idle) {alert("Stop recording or playback before editing");return;} if(auto p=Editor::create()) p->show(); }
     void next(CCObject*) { if(!files.empty()) selected=(selected+1)%files.size(); refresh(); }
     void previous(CCObject*) { if(!files.empty()) selected=(selected+files.size()-1)%files.size(); refresh(); }
     void scan() {
@@ -111,11 +120,11 @@ class Manager : public Popup {
 public:
     static Manager* create() {
         auto p=new Manager;
-        if(p->init(360,230)) {p->autorelease();p->setup();return p;}
+        if(p->init(360,270)) {p->autorelease();p->setup();return p;}
         delete p;return nullptr;
     }
     void setup() {
-        setTitle("MacroShrub • Development");
+        setTitle("MacroShrub - Development");
         status=CCLabelBMFont::create("","chatFont.fnt");status->setScale(.65f);
         status->setPosition({180,153});m_mainLayer->addChild(status);
         button("Record",65,96,menu_selector(Manager::record));
@@ -123,6 +132,9 @@ public:
         button("Stop",295,96,menu_selector(Manager::stop));
         button("Save copy",95,58,menu_selector(Manager::saveMacro));
         button("Load",250,58,menu_selector(Manager::loadMacro));
+        button("Editor",180,25,menu_selector(Manager::edit));
+        button("Speed",95,195,menu_selector(Manager::speed));
+        button("Step mode",270,195,menu_selector(Manager::stepping));
         button("<",35,25,menu_selector(Manager::previous));
         button(">",325,25,menu_selector(Manager::next));
         attempt([&]{scan();});
@@ -139,11 +151,20 @@ class $modify(ShrubPause,PauseLayer) {
     void open(CCObject*) { if(auto popup=shrub::Manager::create()) popup->show(); }
 };
 class $modify(ShrubGame,GJBaseGameLayer) {
+    void update(float dt) {
+        auto& s=shrub::session;
+        if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && (s.stepping || s.speed!=1.f)) {
+            if(!s.protectedAttempt) s.protect(PlayLayer::get());
+            if(s.stepping) {if(!s.pendingSteps)return;--s.pendingSteps;dt=1.f/240.f;}
+            else dt*=s.speed;
+        }
+        GJBaseGameLayer::update(dt);
+    }
     void handleButton(bool down,int button,bool player1) {
         auto& s=shrub::session;
-        if(s.mode==shrub::Mode::Play && !s.injecting && PlayLayer::get()==this) return;
-        if(s.mode==shrub::Mode::Record && PlayLayer::get()==this && button>=1 && button<=3) {
-            if(s.replay.inputs.size()<65536) s.replay.inputs.push_back({s.frame,uint8_t(!player1),uint8_t(button-1),down});
+        if(s.mode==shrub::Mode::Play && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this)) return;
+        if(s.mode==shrub::Mode::Record && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && button>=1 && button<=3) {
+            if(s.replay.inputs.size()<65536) s.replay.inputs.push_back({m_gameState.m_currentProgress,uint8_t(!player1),uint8_t(button-1),down});
             else {s.stop();s.error="Recording capacity reached";}
         }
         GJBaseGameLayer::handleButton(down,button,player1);
@@ -151,7 +172,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
     void processCommands(float dt,bool half,bool last) {
         GJBaseGameLayer::processCommands(dt,half,last);
         auto& s=shrub::session;
-        if(s.mode==shrub::Mode::Idle || PlayLayer::get()!=this) return;
+        if(s.mode==shrub::Mode::Idle || static_cast<GJBaseGameLayer*>(PlayLayer::get())!=static_cast<GJBaseGameLayer*>(this)) return;
         s.frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Play) {
             s.injecting=true;
@@ -164,11 +185,40 @@ class $modify(ShrubGame,GJBaseGameLayer) {
     }
 };
 class $modify(ShrubPlay,PlayLayer) {
+    bool init(GJGameLevel* level,bool noObjects) {
+        shrub::session.stop();shrub::session.protectedAttempt=false;
+        if(!PlayLayer::init(level,noObjects))return false;
+        auto menu=CCMenu::create();menu->setPosition({0,0});menu->setID("shrub-controls");
+        auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create("Step"),this,menu_selector(ShrubPlay::step));
+        item->setScale(.45f);item->setPosition({30,20});menu->addChild(item);
+        menu->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));addChild(menu,100);
+        return true;
+    }
+    void step(CCObject*) {
+        auto& s=shrub::session;s.stepping=true;s.pendingSteps=1;s.protect(this);
+    }
+    void loadFromCheckpoint(CheckpointObject* checkpoint) {
+        PlayLayer::loadFromCheckpoint(checkpoint);
+        auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;
+        s.frame=m_gameState.m_currentProgress;
+        auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
+        s.cursor=static_cast<size_t>(it-s.replay.inputs.begin());
+        if(s.mode==shrub::Mode::Record)s.replay.inputs.erase(it,s.replay.inputs.end());
+        // The game's checkpoint restores physics; reconstruct input holds separately.
+        std::array<bool,6> held{};
+        for(size_t n=0;n<s.cursor;++n){auto const&i=s.replay.inputs[n];held[i.player*3+i.button]=i.down;}
+        s.injecting=true;
+        for(int p=0;p<2;++p)for(int b=0;b<3;++b)handleButton(held[p*3+b],b+1,p==0);
+        s.injecting=false;
+        if(s.protectedAttempt)m_isTestMode=true;
+    }
     void resetLevel() {
         auto& s=shrub::session;
-        if(s.protectedAttempt) m_isTestMode=s.originalTest;
-        s.protectedAttempt=false;s.frame=0;s.cursor=0;
-        if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty()) {
+        bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
+        if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
+        if(!carryProtection)s.protectedAttempt=false;
+        s.frame=0;s.cursor=0;
+        if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
