@@ -118,7 +118,7 @@ class Manager : public Popup {
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
         session.replay.levelName=p->m_level->m_levelName.c_str();
         session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        session.replay.inputs.reserve(65536); session.mode=Mode::Record;
+        session.error.clear();session.replay.inputs.reserve(65536); session.mode=Mode::Record;
         p->resetLevelFromStart();
     }); }
     void play(CCObject*) { attempt([&]{
@@ -257,7 +257,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 s.replay.inputs.push_back(input);s.journalClean=false;
                 if(s.journal && !s.journal->append(input))s.error="Recovery journal write failed; stop and save";
             }
-            else {s.error="Recording capacity reached; stop and save before continuing";}
+            else {s.stop();s.error="Recording capacity reached; inputs preserved in the recovery journal";}
         }
         GJBaseGameLayer::handleButton(down,button,player1);
     }
@@ -267,6 +267,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         if(s.mode==shrub::Mode::Idle || static_cast<GJBaseGameLayer*>(PlayLayer::get())!=static_cast<GJBaseGameLayer*>(this)) return;
         s.frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Play) {
+            if(!m_player1 || m_player1->m_isDead)return;
             s.injecting=true;
             while(s.cursor<s.replay.inputs.size() && s.replay.inputs[s.cursor].tick<=s.frame) {
                 auto const& i=s.replay.inputs[s.cursor++];
@@ -304,7 +305,7 @@ class $modify(ShrubPlay,PlayLayer) {
     }
     void loadFromCheckpoint(CheckpointObject* checkpoint) {
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const&e){shrub::session.error=e.what();shrub::session.stop();}
-        PlayLayer::loadFromCheckpoint(checkpoint);
+        shrub::session.injecting=true;PlayLayer::loadFromCheckpoint(checkpoint);shrub::session.injecting=false;
         auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;
         s.frame=m_gameState.m_currentProgress;
         auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
@@ -327,7 +328,7 @@ class $modify(ShrubPlay,PlayLayer) {
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
-        s.frame=0;s.cursor=0;s.endApplied=false;
+        s.cursor=0;s.endApplied=false;
         if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
         if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();}
@@ -335,7 +336,7 @@ class $modify(ShrubPlay,PlayLayer) {
         }
         if(Mod::get()->getSettingValue<bool>("safe-mode") ||
             ((s.mode!=shrub::Mode::Idle || shrub::hitboxes || s.stepping || s.speed!=1.f) && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
-        PlayLayer::resetLevel();
+        s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
         if(s.protectedAttempt) m_isTestMode=true;

@@ -7,7 +7,7 @@ This is development software, not a completed or production-approved release.
 - Portable replay tests on Linux, including AddressSanitizer and UndefinedBehaviorSanitizer.
 - CMake/CTest on GitHub Linux.
 - Five-platform SDK builds for commit 568f691: Windows x64, macOS, iOS ARM64, Android ARM32, Android ARM64.
-- Combined development artifact for that commit. This predates subsequent changes.
+- Commit 235a5e4 passed all five builds and combined archive validation, including universal macOS and iOS ARM64. This predates subsequent changes.
 - Package-validator tests using synthetic headers (these are parser tests, not game binaries).
 
 Current revision's results are authoritative only when its GitHub Actions run completes.
