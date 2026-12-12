@@ -8,6 +8,7 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/async.hpp>
 #include "core/replay.hpp"
+#include "core/journal.hpp"
 #include <fstream>
 #include <chrono>
 
@@ -22,6 +23,14 @@ struct Session {
     uint64_t frame=0;
     bool stepping=false; unsigned pendingSteps=0; float speed=1.f;
     std::string error;
+    std::unique_ptr<precision::Journal> journal;
+    std::filesystem::path journalPath;
+    bool journalClean=false;
+    void closeJournal() {
+        journal.reset();
+        if(journalClean && !journalPath.empty()){std::error_code ec;std::filesystem::remove(journalPath,ec);}
+        journalPath.clear();journalClean=false;
+    }
     void protect(PlayLayer* p) {
         if (!p) return;
         if (!protectedAttempt) originalTest=p->m_isTestMode;
@@ -32,7 +41,7 @@ struct Session {
             label->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));p->addChild(label,100);
         }
     }
-    void stop() { mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
+    void stop() { closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
 bool hitboxes=false;
@@ -41,6 +50,14 @@ void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",messa
 std::filesystem::path directory() {
     auto path=std::filesystem::path(Mod::get()->getSaveDir().string())/"macros";
     std::filesystem::create_directories(path); return path;
+}
+void startJournal() {
+    session.closeJournal();
+    auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
+    auto path=directory()/(std::to_string(stamp)+".shrubjournal");
+    while(std::filesystem::exists(path))path=directory()/(std::to_string(++stamp)+".shrubjournal");
+    session.journal=std::make_unique<precision::Journal>(path,session.replay);
+    session.journalPath=path;session.journalClean=false;
 }
 void save() {
     auto bytes=precision::encode(session.replay);
@@ -53,7 +70,7 @@ void save() {
     out.write(reinterpret_cast<char const*>(bytes.data()),std::streamsize(bytes.size()));
     out.flush(); if(!out) throw std::runtime_error("Macro could not be written");
     out.close(); if(!out) throw std::runtime_error("Macro could not be closed");
-    std::filesystem::rename(temp,path);
+    std::filesystem::rename(temp,path);session.journalClean=true;
 }
 void load(std::filesystem::path const& path) {
     auto size=std::filesystem::file_size(path);
@@ -225,7 +242,11 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Play && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this)) return;
         if(s.mode==shrub::Mode::Record && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && button>=1 && button<=3) {
-            if(s.replay.inputs.size()<65536) s.replay.inputs.push_back({m_gameState.m_currentProgress,uint8_t(!player1),uint8_t(button-1),down});
+            if(s.replay.inputs.size()<65536) {
+                precision::Input input{m_gameState.m_currentProgress,uint8_t(!player1),uint8_t(button-1),down};
+                s.replay.inputs.push_back(input);s.journalClean=false;
+                if(s.journal && !s.journal->append(input))s.error="Recovery journal write failed; stop and save";
+            }
             else {s.error="Recording capacity reached; stop and save before continuing";}
         }
         GJBaseGameLayer::handleButton(down,button,player1);
@@ -265,12 +286,16 @@ class $modify(ShrubPlay,PlayLayer) {
         auto& s=shrub::session;s.stepping=true;s.pendingSteps=1;s.protect(this);
     }
     void loadFromCheckpoint(CheckpointObject* checkpoint) {
+        if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const&e){shrub::session.error=e.what();shrub::session.stop();}
         PlayLayer::loadFromCheckpoint(checkpoint);
         auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;
         s.frame=m_gameState.m_currentProgress;
         auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
         s.cursor=static_cast<size_t>(it-s.replay.inputs.begin());
-        if(s.mode==shrub::Mode::Record)s.replay.inputs.erase(it,s.replay.inputs.end());
+        if(s.mode==shrub::Mode::Record){
+            s.replay.inputs.erase(it,s.replay.inputs.end());
+            try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();return;}
+        }
         // The game's checkpoint restores physics; reconstruct input holds separately.
         std::array<bool,6> held{};
         for(size_t n=0;n<s.cursor;++n){auto const&i=s.replay.inputs[n];held[i.player*3+i.button]=i.down;}
@@ -292,6 +317,8 @@ class $modify(ShrubPlay,PlayLayer) {
         if(Mod::get()->getSettingValue<bool>("safe-mode") ||
             ((s.mode!=shrub::Mode::Idle || shrub::hitboxes || s.stepping || s.speed!=1.f) && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
         PlayLayer::resetLevel();
+        if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
+            try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
         if(s.protectedAttempt) m_isTestMode=true;
     }
     void levelComplete() {
@@ -335,6 +362,18 @@ class $modify(ShrubStats,GameStatsManager) {
     }
 };
 $on_mod(Loaded) {
+    try {
+        std::vector<std::filesystem::path> pending;
+        for(auto const& entry:std::filesystem::directory_iterator(shrub::directory()))
+            if(entry.is_regular_file() && entry.path().extension()==".shrubjournal")pending.push_back(entry.path());
+        for(auto const& path:pending) {
+            try {
+                auto result=precision::recoverJournal(path);shrub::session.replay=std::move(result.replay);
+                shrub::save();std::filesystem::remove(path);
+                log::info("Recovered MacroShrub recording; incomplete tail: {}",result.incompleteTail);
+            }catch(std::exception const&e){log::warn("MacroShrub recovery: {}",e.what());}
+        }
+    }catch(std::exception const&e){log::warn("MacroShrub recovery directory: {}",e.what());}
     shrub::hitboxes=Mod::get()->getSettingValue<bool>("hitboxes");
     listenForSettingChanges<bool>("hitboxes",[](bool enabled){
         shrub::hitboxes=enabled;

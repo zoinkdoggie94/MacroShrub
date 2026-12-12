@@ -1,11 +1,13 @@
 #pragma once
 #include <charconv>
+#include "core/edit.hpp"
 namespace shrub {
 class Editor : public Popup {
     precision::History history{session.replay};
     TextInput *index=nullptr,*tick=nullptr,*player=nullptr,*buttonNumber=nullptr,*down=nullptr;
     CCLabelBMFont* summary=nullptr;
     CCMenu* timeline=nullptr;
+    TextInput *rangeEnd=nullptr,*shiftAmount=nullptr;
     static uint64_t number(TextInput* input) {
         auto const& text=input->getString(); uint64_t n=0;
         auto [end,ec]=std::from_chars(text.data(),text.data()+text.size(),n);
@@ -55,6 +57,9 @@ class Editor : public Popup {
     void insert(CCObject*) {attempt([&]{auto r=history.value();auto i=input();auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),i.tick,[](uint64_t t,auto const& e){return t<e.tick;});r.inputs.insert(pos,i);history.commit(std::move(r));});}
     void replace(CCObject*) {attempt([&]{auto r=history.value();auto n=number(index);if(n>=r.inputs.size())throw std::runtime_error("Input index is out of range");r.inputs[n]=input();std::stable_sort(r.inputs.begin(),r.inputs.end(),[](auto const&a,auto const&b){return a.tick<b.tick;});history.commit(std::move(r));});}
     void erase(CCObject*) {attempt([&]{auto r=history.value();auto n=number(index);if(n>=r.inputs.size())throw std::runtime_error("Input index is out of range");r.inputs.erase(r.inputs.begin()+n);history.commit(std::move(r));});}
+    void deleteRange(CCObject*) {attempt([&]{history.commit(precision::eraseRange(history.value(),number(index),number(rangeEnd)));});}
+    void earlier(CCObject*) {attempt([&]{history.commit(precision::shiftRange(history.value(),number(index),number(rangeEnd),number(shiftAmount),true));});}
+    void later(CCObject*) {attempt([&]{history.commit(precision::shiftRange(history.value(),number(index),number(rangeEnd),number(shiftAmount),false));});}
     void undo(CCObject*) {history.undo();sync();}
     void redo(CCObject*) {history.redo();sync();}
     void apply(CCObject*) {attempt([&]{session.stop();session.replay=history.value();save();});}
@@ -66,6 +71,8 @@ public:
         timeline=CCMenu::create();timeline->setPosition({0,0});m_mainLayer->addChild(timeline);
         summary=CCLabelBMFont::create("","chatFont.fnt");summary->setScale(.5f);summary->setPosition({190,265});m_mainLayer->addChild(summary);
         index=field("Index (0+)",40,125,"0");tick=field("Frame",115,125,"0");player=field("Player",190,125,"1");buttonNumber=field("Button",265,125,"1");down=field("Down",340,125,"1");
+        rangeEnd=field("Range end",65,165,"0");shiftAmount=field("Shift frames",160,165,"1");
+        control("-",230,165,menu_selector(Editor::earlier));control("+",275,165,menu_selector(Editor::later));control("Cut range",335,165,menu_selector(Editor::deleteRange));
         control("Read",40,75,menu_selector(Editor::select));control("Insert",135,75,menu_selector(Editor::insert));
         control("Replace",230,75,menu_selector(Editor::replace));control("Delete",330,75,menu_selector(Editor::erase));
         control("Undo",65,35,menu_selector(Editor::undo));control("Redo",165,35,menu_selector(Editor::redo));control("Save copy",290,35,menu_selector(Editor::apply));sync();

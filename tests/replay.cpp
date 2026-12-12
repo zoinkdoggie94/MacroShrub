@@ -1,4 +1,6 @@
 #include "replay.hpp"
+#include "edit.hpp"
+#include "journal.hpp"
 #include <iostream>
 using namespace precision;
 void check(bool b) { if(!b) throw std::runtime_error("Test assertion failed"); }
@@ -30,5 +32,19 @@ int main() {
     History h(r); auto edited=r; edited.inputs.pop_back(); h.commit(edited);
     check(h.undo() && h.value()==r); check(h.redo() && h.value()==edited);
     h.undo(); h.commit(r); check(!h.redo());
+    auto cut=eraseRange(r,1,3);check(cut.inputs.size()==3);check(cut.inputs[1]==r.inputs[4]);
+    auto shifted=shiftRange(r,1,3,1,true);check(shifted.inputs[1].tick==2);check(shifted.inputs[3].down);
+    rejects([&]{shiftRange(r,0,0,1,true);});rejects([&]{eraseRange(r,3,1);});
+    auto high=r;high.inputs.back().tick=std::numeric_limits<uint64_t>::max();rejects([&]{shiftRange(high,5,5,1,false);});
+    check(r.inputs[1].tick==3);
+    auto path=std::filesystem::temp_directory_path()/"macroshrub-journal-test.bin";
+    std::filesystem::remove(path);
+    {Journal journal(path,Replay{});check(journal.append({1,0,0,true}));check(journal.append({2,1,2,false}));}
+    auto recovered=recoverJournal(path);check(!recovered.incompleteTail);check(recovered.replay.inputs.size()==2);
+    {std::ofstream tail(path,std::ios::binary|std::ios::app);tail.write("bad",3);}
+    recovered=recoverJournal(path);check(recovered.incompleteTail);check(recovered.replay.inputs.size()==2);
+    std::filesystem::resize_file(path,std::filesystem::file_size(path)-8);
+    recovered=recoverJournal(path);check(recovered.incompleteTail);check(recovered.replay.inputs.size()==1);
+    std::filesystem::remove(path);
     std::cout<<"Replay tests passed\n";
 }
