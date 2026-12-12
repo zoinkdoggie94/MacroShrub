@@ -2,6 +2,7 @@
 #include "edit.hpp"
 #include "journal.hpp"
 #include <iostream>
+#include <random>
 using namespace precision;
 void check(bool b) { if(!b) throw std::runtime_error("Test assertion failed"); }
 template<class F> void rejects(F f) { bool rejected=false; try { f(); } catch(std::runtime_error const&) { rejected=true; } check(rejected); }
@@ -39,6 +40,13 @@ int main() {
     rejects([&]{shiftRange(r,0,0,1,true);});rejects([&]{eraseRange(r,3,1);});
     auto high=r;high.inputs.back().tick=std::numeric_limits<uint64_t>::max();rejects([&]{shiftRange(high,5,5,1,false);});
     check(r.inputs[1].tick==3);
+    History bounded(r);for(int n=0;n<100;++n)bounded.commit(r);
+    unsigned undos=0;while(bounded.undo())++undos;check(undos==32);
+    std::mt19937 random(42);
+    for(unsigned trial=0;trial<2000;++trial){
+        std::vector<uint8_t> corrupt(random()%256);for(auto& b:corrupt)b=uint8_t(random());
+        try{decode(corrupt);}catch(std::runtime_error const&){}
+    }
     auto path=std::filesystem::temp_directory_path()/"macroshrub-journal-test.bin";
     std::filesystem::remove(path);
     {Journal journal(path,Replay{});check(journal.append({1,0,0,true}));check(journal.append({2,1,2,false}));}

@@ -162,11 +162,19 @@ public:
 class History {
     Replay current;
     std::vector<Replay> undoStack, redoStack;
+    static size_t weight(Replay const& r) {return sizeof(Replay)+r.inputs.size()*sizeof(Input)+r.probes.size()*sizeof(Probe)+r.levelName.size();}
+    void makeRoom() {
+        size_t bytes=weight(current);
+        for(auto const& r:undoStack)bytes+=weight(r);
+        while(!undoStack.empty() && (undoStack.size()>=32 || bytes>8*1024*1024)) {
+            bytes-=weight(undoStack.front());undoStack.erase(undoStack.begin());
+        }
+    }
 public:
     explicit History(Replay r):current(std::move(r)) { validate(current); }
     Replay const& value() const { return current; }
     void commit(Replay r) {
-        validate(r); undoStack.push_back(current); current=std::move(r); redoStack.clear();
+        validate(r);redoStack.clear();makeRoom();undoStack.push_back(current);current=std::move(r);
     }
     bool undo() {
         if(undoStack.empty()) return false;
