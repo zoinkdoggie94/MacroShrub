@@ -31,7 +31,7 @@ inline Recovery recoverJournal(std::filesystem::path const& path) {
     std::ifstream in(path,std::ios::binary);std::array<uint8_t,8> header{};
     if(!in.read(reinterpret_cast<char*>(header.data()),header.size()) || header[0]!='S'||header[1]!='J'||header[2]!='R'||header[3]!='1')throw std::runtime_error("Invalid recovery journal");
     uint32_t length=0;for(unsigned j=0;j<4;++j)length|=uint32_t(header[4+j])<<(8*j);
-    if(length>90001100 || length>std::filesystem::file_size(path)-8)throw std::runtime_error("Invalid recovery baseline length");
+    if(length>90001120 || length>std::filesystem::file_size(path)-8)throw std::runtime_error("Invalid recovery baseline length");
     std::vector<uint8_t> bytes(length);
     if(!in.read(reinterpret_cast<char*>(bytes.data()),bytes.size()))throw std::runtime_error("Truncated recovery baseline");
     Recovery result{decode(bytes)};

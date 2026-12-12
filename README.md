@@ -5,9 +5,9 @@ Standalone Geode 6.1.0 / Geometry Dash 2.2091 replay mod under active developmen
 
 Source includes recording/playback, native replay files with checksums and backward
 reading, pause-menu management, input editing with a clickable timeline and undo/redo,
-search/rename/copy/trash, native file import/export, checkpoint input reconstruction,
+search/rename/copy/trash, native file import/export, strict input-only GDR JSON import, crash recovery journals, checkpoint input reconstruction,
 recording speed controls, touch frame stepping, hitboxes, panel configuration, and
-attempt-level progression guards. These game features still require runtime testing.
+attempt-level progression guards and completion-field restoration. These game features still require runtime testing.
 
 **Active standalone CBF recording and playback is currently blocked.** The requested
 CBF integration is unfinished. QOLMod compatibility is not verified. See
@@ -46,3 +46,6 @@ python tools/test_package.py
 Game builds require `GEODE_SDK` pointing to Geode 6.1.0 and the platform toolchain.
 SDK, bindings and build action revisions are pinned in the workflow. No mod-menu
 dependency is required. No upstream implementation code has been copied.
+
+Release automation is provided in `.github/workflows/release.yml`; it refuses to
+publish without acceptance evidence for the exact artifact. No such evidence exists yet.

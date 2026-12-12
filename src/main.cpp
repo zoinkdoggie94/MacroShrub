@@ -20,6 +20,7 @@ struct Session {
     Mode mode=Mode::Idle;
     precision::Replay replay;
     size_t cursor=0;
+    bool endApplied=false,pausedAtEnd=false;
     bool injecting=false, protectedAttempt=false, originalTest=false;
     uint64_t frame=0;
     bool stepping=false; unsigned pendingSteps=0; float speed=1.f;
@@ -48,6 +49,7 @@ struct Session {
 };
 Session session;
 bool hitboxes=false;
+std::string endBehavior="Release";
 void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",message,"OK")->show(); }
 // Never overwrite a saved macro. Each save receives a fresh unique filename.
 std::filesystem::path directory() {
@@ -63,6 +65,7 @@ void startJournal() {
     session.journalPath=path;session.journalClean=false;
 }
 void save() {
+    if(session.mode==Mode::Record)session.replay.endTick=session.frame;
     auto bytes=precision::encode(session.replay);
     auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
     auto path=directory()/(std::to_string(stamp)+".shrub");
@@ -77,7 +80,7 @@ void save() {
 }
 void load(std::filesystem::path const& path) {
     auto size=std::filesystem::file_size(path);
-    if(size>90001100) throw std::runtime_error("Macro exceeds size limit");
+    if(size>90001120) throw std::runtime_error("Macro exceeds size limit");
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
     std::ifstream in(path,std::ios::binary);
     if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size)))
@@ -269,6 +272,13 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 auto const& i=s.replay.inputs[s.cursor++];
                 GJBaseGameLayer::handleButton(i.down,i.button+1,i.player==0);
             }
+            auto end=s.replay.endTick;
+            if(!s.replay.inputs.empty())end=std::max(end,s.replay.inputs.back().tick);
+            if(!s.endApplied && s.cursor==s.replay.inputs.size() && s.frame>end){
+                s.endApplied=true;
+                if(shrub::endBehavior!="Hold")for(int b=1;b<=3;++b){GJBaseGameLayer::handleButton(false,b,true);GJBaseGameLayer::handleButton(false,b,false);}
+                if(shrub::endBehavior=="Pause"){s.stepping=true;s.pendingSteps=0;s.pausedAtEnd=true;}
+            }
             s.injecting=false;
         }
     }
@@ -317,7 +327,8 @@ class $modify(ShrubPlay,PlayLayer) {
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
-        s.frame=0;s.cursor=0;
+        s.frame=0;s.cursor=0;s.endApplied=false;
+        if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
         if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
@@ -392,6 +403,8 @@ $on_mod(Loaded) {
             }catch(std::exception const&e){log::warn("MacroShrub recovery: {}",e.what());}
         }
     }catch(std::exception const&e){log::warn("MacroShrub recovery directory: {}",e.what());}
+    shrub::endBehavior=Mod::get()->getSettingValue<std::string>("end-behavior");
+    listenForSettingChanges<std::string>("end-behavior",[](std::string const& value){shrub::endBehavior=value;});
     shrub::hitboxes=Mod::get()->getSettingValue<bool>("hitboxes");
     listenForSettingChanges<bool>("hitboxes",[](bool enabled){
         shrub::hitboxes=enabled;

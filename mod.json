@@ -59,6 +59,16 @@
       "type": "bool",
       "name": "Show hitboxes",
       "default": false
+    },
+    "end-behavior": {
+      "type": "string",
+      "name": "End of playback",
+      "default": "Release",
+      "one-of": [
+        "Release",
+        "Hold",
+        "Pause"
+      ]
     }
   }
 }

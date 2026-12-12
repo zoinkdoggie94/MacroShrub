@@ -1,0 +1,37 @@
+name: Publish accepted artifact
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Build and validate run containing the accepted artifact
+        required: true
+      tag:
+        description: Exact version tag from mod.json
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch immutable build and verify recorded acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$REPO/actions/runs/$RUN_ID" > run.json
+          gh run download "$RUN_ID" --repo "$REPO" --name MacroShrub-development --dir accepted
+          python tools/check_release.py accepted/*.geode qa/acceptance.json run.json "$RELEASE_TAG"
+      - name: Publish only the validated artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          SOURCE_SHA=$(python -c 'import json; print(json.load(open("run.json"))["head_sha"])')
+          gh release create "$RELEASE_TAG" accepted/*.geode --repo "$REPO" --target "$SOURCE_SHA" --title "MacroShrub $RELEASE_TAG" --notes-file CHANGELOG.md

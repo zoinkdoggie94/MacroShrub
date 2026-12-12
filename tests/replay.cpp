@@ -7,14 +7,14 @@ void check(bool b) { if(!b) throw std::runtime_error("Test assertion failed"); }
 template<class F> void rejects(F f) { bool rejected=false; try { f(); } catch(std::runtime_error const&) { rejected=true; } check(rejected); }
 int main() {
     Replay r{1000000,123,{{0,0,0,true},{3,1,2,true},{3,0,0,false},{3,0,0,true},{7,1,2,false},{9,0,0,false}}};
-    r.createdUnix=1796886000;r.levelName="Test level";
+    r.createdUnix=1796886000;r.endTick=12;r.levelName="Test level";
     auto bytes=encode(r); check(decode(bytes)==r);
     for(size_t n=0;n<bytes.size();++n) rejects([&]{decode(std::span(bytes).first(n));});
     for(size_t n=0;n<bytes.size();++n) {auto corrupt=bytes;corrupt[n]^=1;rejects([&]{decode(corrupt);});}
     // Version 1 empty replay remains readable.
     std::vector<uint8_t> legacy(28,0);legacy[0]='P';legacy[1]='C';legacy[2]='R';legacy[3]='1';legacy[4]=1;legacy[8]=240;
     check(decode(legacy)==Replay{});
-    auto bad=bytes; bad[4]=3; rejects([&]{decode(bad);});
+    auto bad=bytes; bad[4]=4; rejects([&]{decode(bad);});
     bad=bytes; bad.back()=255; rejects([&]{decode(bad);});
     bad=bytes; bad.push_back(0); rejects([&]{decode(bad);});
     Replay invalid=r; invalid.inputs[1].tick=10; rejects([&]{encode(invalid);});

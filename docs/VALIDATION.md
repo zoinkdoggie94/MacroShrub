@@ -46,9 +46,13 @@ implementation required for a source-level hook interoperability audit.
 
 ## Outstanding functionality
 
-CBF substep adapter; exhaustive progression protection; crash journal/recovery;
-configurable start position/TPS; deterministic state and seed diagnostics; multiselect;
-third-party macro import; trajectory simulation; desktop keybinds; video/audio rendering;
-end-of-playback policies. Existing controls are implemented, but runtime behavior remains
-unverified. File recovery currently covers successful saves on stop/reset/completion/quit,
-not a process crash before saving. Checkpoint input restoration is not yet game-tested.
+CBF substep adapter; exhaustive progression protection; configurable start position/TPS; deterministic state and seed diagnostics;  trajectory simulation; desktop keybinds; video/audio rendering;
+ Existing controls are implemented, but runtime behavior remains
+unverified. Recovery journals flush input records while recording and recover the valid prefix on startup; portable interruption tests pass. Power-loss durability has not been tested. Checkpoint input restoration is not yet game-tested.
+
+## Release automation
+
+The publish workflow reuses an immutable successful build artifact. It requires real
+runtime evidence in qa/acceptance.json matching that exact artifact hash and commit.
+No acceptance report has been created because no runtime testing has occurred. The
+workflow must fail without it; it must never be populated with invented results.
