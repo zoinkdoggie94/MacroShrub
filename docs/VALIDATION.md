@@ -46,7 +46,7 @@ implementation required for a source-level hook interoperability audit.
 
 ## Outstanding functionality
 
-CBF substep adapter; exhaustive progression protection; configurable start position/TPS; deterministic state and seed diagnostics;  trajectory simulation; desktop keybinds; video/audio rendering;
+CBF substep adapter; exhaustive progression protection; configurable start position/TPS; deterministic state and seed diagnostics;  trajectory simulation; video/audio rendering;
  Existing controls are implemented, but runtime behavior remains
 unverified. Recovery journals flush input records while recording and recover the valid prefix on startup; portable interruption tests pass. Power-loss durability has not been tested. Checkpoint input restoration is not yet game-tested.
 

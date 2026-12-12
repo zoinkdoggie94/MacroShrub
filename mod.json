@@ -69,6 +69,51 @@
         "Hold",
         "Pause"
       ]
+    },
+    "key-menu": {
+      "type": "keybind",
+      "name": "Open manager",
+      "default": [],
+      "platforms": [
+        "win",
+        "mac"
+      ]
+    },
+    "key-record": {
+      "type": "keybind",
+      "name": "Toggle recording",
+      "default": [],
+      "platforms": [
+        "win",
+        "mac"
+      ]
+    },
+    "key-play": {
+      "type": "keybind",
+      "name": "Start playback",
+      "default": [],
+      "platforms": [
+        "win",
+        "mac"
+      ]
+    },
+    "key-stop": {
+      "type": "keybind",
+      "name": "Stop assistance",
+      "default": [],
+      "platforms": [
+        "win",
+        "mac"
+      ]
+    },
+    "key-step": {
+      "type": "keybind",
+      "name": "Advance one frame",
+      "default": [],
+      "platforms": [
+        "win",
+        "mac"
+      ]
     }
   }
 }

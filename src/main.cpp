@@ -88,6 +88,43 @@ void load(std::filesystem::path const& path) {
     auto replay=precision::decode(bytes);
     session.stop(); session.replay=std::move(replay);
 }
+void controlRecord() {
+        auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
+        if(session.mode==Mode::Record) {save();session.stop();return;}
+        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
+            if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("CBF substep recording is not validated in this development build");
+        if(!session.replay.inputs.empty()) save();
+        session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
+        session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
+        session.replay.levelName=p->m_level->m_levelName.c_str();
+        session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        session.error.clear();session.replay.inputs.reserve(65536); session.mode=Mode::Record;
+        p->resetLevelFromStart();
+}
+void controlPlay() {
+        auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
+        if(session.replay.ticksPerSecond!=240)throw std::runtime_error("This replay requires an unsupported TPS");
+        if(session.replay.inputs.empty()) throw std::runtime_error("Load or record a macro first");
+        if(session.replay.level!=static_cast<uint64_t>(p->m_level->m_levelID.value()))
+            throw std::runtime_error("This macro belongs to a different level");
+        if(session.replay.levelHash && session.replay.levelHash!=precision::levelFingerprint(p->m_level->m_levelString))
+            throw std::runtime_error("Level contents differ from the recording");
+        if(!session.replay.levelHash && !session.replay.level)
+            throw std::runtime_error("This older/imported local replay lacks a level fingerprint");
+        // Substep support must be implemented before active CBF playback is enabled.
+        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
+            if(!cbf->getSettingValue<bool>("soft-toggle"))
+                throw std::runtime_error("CBF substep playback is not validated in this development build");
+        session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
+}
+void controlStop() {
+        if(session.mode==Mode::Record) save();
+        session.stop(); if(auto p=PlayLayer::get()) {
+            session.injecting=true;
+            for(int b=1;b<=3;++b) {p->handleButton(false,b,true);p->handleButton(false,b,false);}
+            session.injecting=false;
+        }
+}
 }
 #include "editor.hpp"
 #include "gdr.hpp"
@@ -109,43 +146,9 @@ class Manager : public Popup {
         item->setScale(.65f); item->setPosition({x,y}); m_buttonMenu->addChild(item);
     }
     template<class F> void attempt(F f) { try {f();refresh();} catch(std::exception const& e){alert(e.what());} }
-    void record(CCObject*) { attempt([&]{
-        auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
-        if(session.mode==Mode::Record) {save();session.stop();return;}
-        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
-            if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("CBF substep recording is not validated in this development build");
-        if(!session.replay.inputs.empty()) save();
-        session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
-        session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
-        session.replay.levelName=p->m_level->m_levelName.c_str();
-        session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        session.error.clear();session.replay.inputs.reserve(65536); session.mode=Mode::Record;
-        p->resetLevelFromStart();
-    }); }
-    void play(CCObject*) { attempt([&]{
-        auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
-        if(session.replay.ticksPerSecond!=240)throw std::runtime_error("This replay requires an unsupported TPS");
-        if(session.replay.inputs.empty()) throw std::runtime_error("Load or record a macro first");
-        if(session.replay.level!=static_cast<uint64_t>(p->m_level->m_levelID.value()))
-            throw std::runtime_error("This macro belongs to a different level");
-        if(session.replay.levelHash && session.replay.levelHash!=precision::levelFingerprint(p->m_level->m_levelString))
-            throw std::runtime_error("Level contents differ from the recording");
-        if(!session.replay.levelHash && !session.replay.level)
-            throw std::runtime_error("This older/imported local replay lacks a level fingerprint");
-        // Substep support must be implemented before active CBF playback is enabled.
-        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
-            if(!cbf->getSettingValue<bool>("soft-toggle"))
-                throw std::runtime_error("CBF substep playback is not validated in this development build");
-        session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
-    }); }
-    void stop(CCObject*) { attempt([&]{
-        if(session.mode==Mode::Record) save();
-        session.stop(); if(auto p=PlayLayer::get()) {
-            session.injecting=true;
-            for(int b=1;b<=3;++b) {p->handleButton(false,b,true);p->handleButton(false,b,false);}
-            session.injecting=false;
-        }
-    }); }
+    void record(CCObject*) {attempt([]{controlRecord();});}
+    void play(CCObject*) {attempt([]{controlPlay();});}
+    void stop(CCObject*) {attempt([]{controlStop();});}
     void saveMacro(CCObject*) { attempt([&]{save();scan();}); }
     void loadMacro(CCObject*) { attempt([&]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before loading a different macro");if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);}); }
     void speed(CCObject*) { auto& s=session;s.speed=s.speed==1.f?.5f:s.speed==.5f?.25f:1.f;if(s.speed!=1.f)s.protect(PlayLayer::get());refresh(); }
@@ -428,3 +431,20 @@ $on_mod(Loaded) {
         if(auto p=PlayLayer::get()){if(auto panel=p->getChildByID("shrub-controls"))panel->setVisible(!hidden);if(auto label=p->getChildByID("shrub-protected"))label->setVisible(!hidden);}
     });
 }
+
+#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
+$on_mod(Loaded) {
+    for(auto const* name:{"key-menu","key-record","key-play","key-stop","key-step"}) {
+        listenForKeybindSettingPresses(name,[key=std::string(name)](Keybind const&,bool down,bool repeat,double){
+            auto p=PlayLayer::get();if(!p || !down || repeat)return;
+            try {
+                if(key=="key-menu"){p->pauseGame(false);if(auto menu=shrub::Manager::create())menu->show();}
+                else if(key=="key-record")shrub::controlRecord();
+                else if(key=="key-play")shrub::controlPlay();
+                else if(key=="key-stop")shrub::controlStop();
+                else {auto& s=shrub::session;s.stepping=true;s.pendingSteps=1;s.protect(p);}
+            }catch(std::exception const&e){shrub::alert(e.what());}
+        });
+    }
+}
+#endif
