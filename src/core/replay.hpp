@@ -5,6 +5,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <string_view>
 #include <stdexcept>
 #include <vector>
 
@@ -23,6 +24,7 @@ struct Replay {
     uint64_t createdUnix=0;
     std::string levelName;
     uint64_t endTick=0;
+    uint64_t levelHash=0;
     bool operator==(Replay const&) const = default;
 };
 inline void validate(Replay const& r) {
@@ -35,6 +37,11 @@ inline void validate(Replay const& r) {
         last = i.tick;
     }
 }
+inline uint64_t levelFingerprint(std::string_view data) {
+    uint64_t hash=14695981039346656037ull;
+    for(unsigned char c:data){hash^=c;hash*=1099511628211ull;}
+    return hash;
+}
 inline uint32_t checksum(std::span<uint8_t const> bytes) {
     uint32_t crc=0xffffffffu;
     for(auto b:bytes){crc^=b;for(int i=0;i<8;++i)crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u)));}
@@ -43,13 +50,13 @@ inline uint32_t checksum(std::span<uint8_t const> bytes) {
 inline std::vector<uint8_t> encode(Replay const& r) {
     validate(r);
     std::vector<uint8_t> out;
-    out.reserve(52 + r.levelName.size() + r.inputs.size() * 9);
+    out.reserve(60 + r.levelName.size() + r.inputs.size() * 9);
     auto put = [&](uint64_t n, unsigned bytes) {
         for (unsigned j = 0; j < bytes; ++j) out.push_back(uint8_t(n >> (8*j)));
     };
     put(0x31524350,4); // PCR1, little endian
-    put(3,4); put(r.ticksPerSecond,4); put(r.level,8); put(r.inputs.size(),8);
-    put(r.createdUnix,8);put(r.endTick,8);put(r.levelName.size(),4);
+    put(4,4); put(r.ticksPerSecond,4); put(r.level,8); put(r.inputs.size(),8);
+    put(r.createdUnix,8);put(r.endTick,8);put(r.levelHash,8);put(r.levelName.size(),4);
     for(unsigned char c:r.levelName)put(c,1);
     for (auto const& i : r.inputs) {
         put(i.tick,8); put(i.player | (i.button << 1) | (unsigned(i.down) << 3),1);
@@ -67,7 +74,7 @@ inline Replay decode(std::span<uint8_t const> bytes) {
     };
     if(get(4)!=0x31524350)throw std::runtime_error("Unsupported replay format");
     auto version=get(4);
-    if(version!=1 && version!=2 && version!=3)throw std::runtime_error("Unsupported replay version");
+    if(version<1 || version>4)throw std::runtime_error("Unsupported replay version");
     if(version>=2){
         if(bytes.size()<44)throw std::runtime_error("Truncated replay");
         size_t tail=bytes.size()-4;uint32_t stored=0;
@@ -78,7 +85,7 @@ inline Replay decode(std::span<uint8_t const> bytes) {
     Replay r; r.ticksPerSecond = uint32_t(get(4)); r.level = get(8);
     auto count = get(8);
     if(version>=2){
-        r.createdUnix=get(8);if(version>=3)r.endTick=get(8);auto length=get(4);
+        r.createdUnix=get(8);if(version>=3)r.endTick=get(8);if(version>=4)r.levelHash=get(8);auto length=get(4);
         if(length>1024 || length>bytes.size()-cursor)throw std::runtime_error("Invalid level name length");
         r.levelName.reserve(size_t(length));for(uint64_t n=0;n<length;++n)r.levelName.push_back(char(get(1)));
     }

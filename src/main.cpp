@@ -116,6 +116,7 @@ class Manager : public Popup {
             if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("CBF substep recording is not validated in this development build");
         if(!session.replay.inputs.empty()) save();
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
+        session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
         session.replay.levelName=p->m_level->m_levelName.c_str();
         session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         session.error.clear();session.replay.inputs.reserve(65536); session.mode=Mode::Record;
@@ -127,6 +128,10 @@ class Manager : public Popup {
         if(session.replay.inputs.empty()) throw std::runtime_error("Load or record a macro first");
         if(session.replay.level!=static_cast<uint64_t>(p->m_level->m_levelID.value()))
             throw std::runtime_error("This macro belongs to a different level");
+        if(session.replay.levelHash && session.replay.levelHash!=precision::levelFingerprint(p->m_level->m_levelString))
+            throw std::runtime_error("Level contents differ from the recording");
+        if(!session.replay.levelHash && !session.replay.level)
+            throw std::runtime_error("This older/imported local replay lacks a level fingerprint");
         // Substep support must be implemented before active CBF playback is enabled.
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
             if(!cbf->getSettingValue<bool>("soft-toggle"))
