@@ -13,6 +13,7 @@
 #include <chrono>
 
 using namespace geode::prelude;
+#include "progress.hpp"
 namespace shrub {
 enum class Mode { Idle, Record, Play };
 struct Session {
@@ -26,6 +27,8 @@ struct Session {
     std::unique_ptr<precision::Journal> journal;
     std::filesystem::path journalPath;
     bool journalClean=false;
+    std::unique_ptr<ProgressSnapshot> progress;
+    void restoreProgress() {if(protectedAttempt && progress)progress->restore();}
     void closeJournal() {
         journal.reset();
         if(journalClean && !journalPath.empty()){std::error_code ec;std::filesystem::remove(journalPath,ec);}
@@ -33,7 +36,7 @@ struct Session {
     }
     void protect(PlayLayer* p) {
         if (!p) return;
-        if (!protectedAttempt) originalTest=p->m_isTestMode;
+        if (!protectedAttempt) {originalTest=p->m_isTestMode;progress=std::make_unique<ProgressSnapshot>(p->m_level);}
         protectedAttempt=true; p->m_isTestMode=true;
         if(!p->getChildByID("shrub-protected")) {
             auto label=CCLabelBMFont::create("Protected attempt","chatFont.fnt");
@@ -84,6 +87,7 @@ void load(std::filesystem::path const& path) {
 }
 }
 #include "editor.hpp"
+#include "gdr.hpp"
 namespace shrub {
 class Manager : public Popup {
     CCLabelBMFont* status=nullptr;
@@ -116,6 +120,7 @@ class Manager : public Popup {
     }); }
     void play(CCObject*) { attempt([&]{
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
+        if(session.replay.ticksPerSecond!=240)throw std::runtime_error("This replay requires an unsupported TPS");
         if(session.replay.inputs.empty()) throw std::runtime_error("Load or record a macro first");
         if(session.replay.level!=static_cast<uint64_t>(p->m_level->m_levelID.value()))
             throw std::runtime_error("This macro belongs to a different level");
@@ -156,13 +161,15 @@ class Manager : public Popup {
     void importMacro(CCObject*) {
         if(session.mode!=Mode::Idle){alert("Stop before importing");return;}
         async::spawn(file::pick(file::PickMode::OpenFile,file::FilePickOptions{
-            .filters={{.description="MacroShrub replay",.files={"*.shrub"}}}
+            .filters={{.description="MacroShrub / input-only GDR JSON",.files={"*.shrub","*.json"}}}
         }),[](file::PickResult result){
             if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
             try{
                 if(session.mode!=Mode::Idle)throw std::runtime_error("Recording started while the picker was open; import cancelled");
                 if(!session.replay.inputs.empty())save();
-                load(std::filesystem::path(result.unwrap()->string()));save();alert("Macro imported. Reopen the manager to refresh the list.");
+                auto path=std::filesystem::path(result.unwrap()->string());
+                if(path.extension()==".json"){auto replay=importGdr(path);session.stop();session.replay=std::move(replay);}else load(path);
+                save();alert("Macro imported. Reopen the manager to refresh the list.");
             }catch(std::exception const&e){alert(e.what());}
         });
     }
@@ -269,7 +276,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
 class $modify(ShrubPlay,PlayLayer) {
     bool shouldDrawDebugHitboxes() {return shrub::hitboxes || PlayLayer::shouldDrawDebugHitboxes();}
     bool init(GJGameLevel* level,bool noObjects) {
-        shrub::session.stop();shrub::session.protectedAttempt=false;
+        shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
         if(!PlayLayer::init(level,noObjects))return false;
         auto menu=CCMenu::create();menu->setPosition({0,0});menu->setID("shrub-controls");
         auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create("Step"),this,menu_selector(ShrubPlay::step));
@@ -306,6 +313,7 @@ class $modify(ShrubPlay,PlayLayer) {
     }
     void resetLevel() {
         auto& s=shrub::session;
+        s.restoreProgress();
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
@@ -321,19 +329,29 @@ class $modify(ShrubPlay,PlayLayer) {
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
         if(s.protectedAttempt) m_isTestMode=true;
     }
+    void destroyPlayer(PlayerObject* player,GameObject* object) {
+        auto& s=shrub::session;
+        if(s.protectedAttempt)m_isTestMode=true;
+        PlayLayer::destroyPlayer(player,object);s.restoreProgress();
+    }
     void levelComplete() {
         auto& s=shrub::session;
         if(s.protectedAttempt) m_isTestMode=true;
-        PlayLayer::levelComplete();
+        PlayLayer::levelComplete();s.restoreProgress();
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
     }
     void onQuit() {
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
-        PlayLayer::onQuit();s.stop();s.protectedAttempt=false;
+        s.restoreProgress();PlayLayer::onQuit();s.restoreProgress();s.stop();s.protectedAttempt=false;s.progress.reset();
     }
 };
 class $modify(ShrubLevel,GJGameLevel) {
+    void encodeWithCoder(DS_Dictionary* dictionary) {
+        auto& s=shrub::session;
+        if(s.protectedAttempt && s.progress && s.progress->level.data()==this)s.restoreProgress();
+        GJGameLevel::encodeWithCoder(dictionary);
+    }
     void savePercentage(int percent,bool practice,int clicks,int attempts,bool valid) {
         if(shrub::session.protectedAttempt && PlayLayer::get() && PlayLayer::get()->m_level==this) return;
         GJGameLevel::savePercentage(percent,practice,clicks,attempts,valid);
