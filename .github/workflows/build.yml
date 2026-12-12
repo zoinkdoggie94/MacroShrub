@@ -10,13 +10,14 @@ jobs:
       - run: cmake -S . -B build -DMACROSHRUB_CORE_ONLY=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - run: python tools/test_package.py
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - {os: windows-latest, target: Win64}
-          - {os: macos-latest, target: MacOS}
+          - {os: macos-latest, target: MacOS, args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"'}
           - {os: macos-latest, target: iOS}
           - {os: ubuntu-latest, target: Android32}
           - {os: ubuntu-latest, target: Android64}
@@ -29,6 +30,7 @@ jobs:
           bindings-ref: 0458ad657dd4ff7ba5c9da85dee38c6fc82dc1ed
           combine: true
           target: ${{ matrix.target }}
+          configure-args: ${{ matrix.args || '' }}
   package:
     needs: [core, build]
     runs-on: ubuntu-latest
@@ -38,6 +40,7 @@ jobs:
         id: combine
         with:
           zstd: false
+          delete-artifacts: false
       - name: Validate archive and all binary architectures
         env:
           BUILD_OUTPUT: ${{ steps.combine.outputs.build-output }}

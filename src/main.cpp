@@ -35,6 +35,7 @@ struct Session {
     void stop() { mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
+bool hitboxes=false;
 void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",message,"OK")->show(); }
 // Never overwrite a saved macro. Each save receives a fresh unique filename.
 std::filesystem::path directory() {
@@ -245,6 +246,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
     }
 };
 class $modify(ShrubPlay,PlayLayer) {
+    bool shouldDrawDebugHitboxes() {return shrub::hitboxes || PlayLayer::shouldDrawDebugHitboxes();}
     bool init(GJGameLevel* level,bool noObjects) {
         shrub::session.stop();shrub::session.protectedAttempt=false;
         if(!PlayLayer::init(level,noObjects))return false;
@@ -288,7 +290,7 @@ class $modify(ShrubPlay,PlayLayer) {
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
         if(Mod::get()->getSettingValue<bool>("safe-mode") ||
-            (s.mode!=shrub::Mode::Idle && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
+            ((s.mode!=shrub::Mode::Idle || shrub::hitboxes || s.stepping || s.speed!=1.f) && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
         PlayLayer::resetLevel();
         if(s.protectedAttempt) m_isTestMode=true;
     }
@@ -333,6 +335,14 @@ class $modify(ShrubStats,GameStatsManager) {
     }
 };
 $on_mod(Loaded) {
+    shrub::hitboxes=Mod::get()->getSettingValue<bool>("hitboxes");
+    listenForSettingChanges<bool>("hitboxes",[](bool enabled){
+        shrub::hitboxes=enabled;
+        if(auto p=PlayLayer::get()){
+            if(enabled && Mod::get()->getSettingValue<bool>("auto-safe-mode"))shrub::session.protect(p);
+            p->updateDebugDrawSettings();
+        }
+    });
     listenForSettingChanges<bool>("safe-mode",[](bool enabled){if(enabled)shrub::session.protect(PlayLayer::get());});
     listenForSettingChanges<bool>("auto-safe-mode",[](bool enabled){
         auto& s=shrub::session;

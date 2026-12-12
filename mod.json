@@ -54,6 +54,11 @@
       "default": 0,
       "min": 0,
       "max": 240
+    },
+    "hitboxes": {
+      "type": "bool",
+      "name": "Show hitboxes",
+      "default": false
     }
   }
 }
