@@ -19,7 +19,8 @@ enum class Mode { Idle, Record, Play };
 struct Session {
     Mode mode=Mode::Idle;
     precision::Replay replay;
-    size_t cursor=0;
+    size_t cursor=0,probeCursor=0;
+    uint64_t lateInputs=0,positionMismatches=0;
     bool endApplied=false,pausedAtEnd=false;
     bool injecting=false, protectedAttempt=false, originalTest=false;
     uint64_t frame=0;
@@ -80,7 +81,7 @@ void save() {
 }
 void load(std::filesystem::path const& path) {
     auto size=std::filesystem::file_size(path);
-    if(size>90001120) throw std::runtime_error("Macro exceeds size limit");
+    if(size>100000000) throw std::runtime_error("Macro exceeds size limit");
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
     std::ifstream in(path,std::ios::binary);
     if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size)))
@@ -98,7 +99,7 @@ void controlRecord() {
         session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
         session.replay.levelName=p->m_level->m_levelName.c_str();
         session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        session.error.clear();session.replay.inputs.reserve(65536); session.mode=Mode::Record;
+        session.error.clear();session.replay.inputs.reserve(65536);session.replay.probes.reserve(8192); session.mode=Mode::Record;
         p->resetLevelFromStart();
 }
 void controlPlay() {
@@ -137,7 +138,7 @@ class Manager : public Popup {
     void refresh() {
         auto const& s=session;
         std::string mode=s.mode==Mode::Record?"Recording":s.mode==Mode::Play?"Playback":"Idle";
-        status->setString(fmt::format("{} | {} inputs | {}x{}\nLevel {} | {}\n{}",mode,s.replay.inputs.size(),s.speed,s.stepping?" | Step":"",s.replay.level,
+        status->setString(fmt::format("{} | {} inputs | {}x{}\nTiming misses: {} | Position mismatches: {}\nLevel {} | {}\n{}",mode,s.replay.inputs.size(),s.speed,s.stepping?" | Step":"",s.lateInputs,s.positionMismatches,s.replay.level,
             s.protectedAttempt?"Protected attempt":"Unassisted",
             s.error.empty()?(files.empty()?"No saved macros":files[selected].filename().string()):s.error).c_str());
     }
@@ -273,12 +274,24 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt,half,last);
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Idle || static_cast<GJBaseGameLayer*>(PlayLayer::get())!=static_cast<GJBaseGameLayer*>(this)) return;
-        s.frame=m_gameState.m_currentProgress;
+        auto frame=m_gameState.m_currentProgress;
+        if(frame<s.frame){s.stop();s.error="Simulation clock rewound without checkpoint restoration";return;}
+        s.frame=frame;
+        if(m_player1 && m_player2) {
+            if(s.mode==shrub::Mode::Record && s.frame%60==0 && s.replay.probes.size()<8192 && (s.replay.probes.empty() || s.replay.probes.back().tick!=s.frame)) {
+                auto a=m_player1->getPosition(),b=m_player2->getPosition();s.replay.probes.push_back({s.frame,a.x,a.y,b.x,b.y});
+            }
+            if(s.mode==shrub::Mode::Play)while(s.probeCursor<s.replay.probes.size() && s.replay.probes[s.probeCursor].tick<=s.frame) {
+                auto const& sample=s.replay.probes[s.probeCursor++];auto a=m_player1->getPosition(),b=m_player2->getPosition();
+                if(sample.tick!=s.frame || std::abs(a.x-sample.x1)>.5f || std::abs(a.y-sample.y1)>.5f || std::abs(b.x-sample.x2)>.5f || std::abs(b.y-sample.y2)>.5f)++s.positionMismatches;
+            }
+        }
         if(s.mode==shrub::Mode::Play) {
             if(!m_player1 || m_player1->m_isDead)return;
             s.injecting=true;
             while(s.cursor<s.replay.inputs.size() && s.replay.inputs[s.cursor].tick<=s.frame) {
                 auto const& i=s.replay.inputs[s.cursor++];
+                if(i.tick<s.frame)++s.lateInputs;
                 GJBaseGameLayer::handleButton(i.down,i.button+1,i.player==0);
             }
             auto end=s.replay.endTick;
@@ -318,6 +331,9 @@ class $modify(ShrubPlay,PlayLayer) {
         s.frame=m_gameState.m_currentProgress;
         auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
         s.cursor=static_cast<size_t>(it-s.replay.inputs.begin());
+        auto sample=std::lower_bound(s.replay.probes.begin(),s.replay.probes.end(),s.frame,[](auto const&p,uint64_t tick){return p.tick<tick;});
+        s.probeCursor=size_t(sample-s.replay.probes.begin());
+        if(s.mode==shrub::Mode::Record)s.replay.probes.erase(sample,s.replay.probes.end());
         if(s.mode==shrub::Mode::Record){
             s.replay.inputs.erase(it,s.replay.inputs.end());
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();return;}
@@ -336,7 +352,7 @@ class $modify(ShrubPlay,PlayLayer) {
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
-        s.cursor=0;s.endApplied=false;
+        s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.endApplied=false;
         if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
         if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();}

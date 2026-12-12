@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -17,6 +19,10 @@ struct Input {
     bool down;
     bool operator==(Input const&) const = default;
 };
+struct Probe {
+    uint64_t tick;float x1,y1,x2,y2;
+    bool operator==(Probe const&) const = default;
+};
 struct Replay {
     uint32_t ticksPerSecond = 240;
     uint64_t level = 0;
@@ -25,16 +31,22 @@ struct Replay {
     std::string levelName;
     uint64_t endTick=0;
     uint64_t levelHash=0;
+    std::vector<Probe> probes;
     bool operator==(Replay const&) const = default;
 };
 inline void validate(Replay const& r) {
-    if (!r.ticksPerSecond || r.ticksPerSecond > 1000000000 || r.inputs.size() > 10000000 || r.levelName.size()>1024)
+    if (!r.ticksPerSecond || r.ticksPerSecond > 1000000000 || r.inputs.size() > 10000000 || r.levelName.size()>1024 || r.probes.size()>100000)
         throw std::runtime_error("Invalid replay clock or input count");
     uint64_t last = 0;
     for (auto const& i : r.inputs) {
         if (i.tick < last || i.player > 1 || i.button > 2)
             throw std::runtime_error("Invalid input order, player or button");
         last = i.tick;
+    }
+    last=0;
+    for(auto const&p:r.probes){
+        if(p.tick<last || !std::isfinite(p.x1) || !std::isfinite(p.y1) || !std::isfinite(p.x2) || !std::isfinite(p.y2))throw std::runtime_error("Invalid replay diagnostic sample");
+        last=p.tick;
     }
 }
 inline uint64_t levelFingerprint(std::string_view data) {
@@ -50,17 +62,19 @@ inline uint32_t checksum(std::span<uint8_t const> bytes) {
 inline std::vector<uint8_t> encode(Replay const& r) {
     validate(r);
     std::vector<uint8_t> out;
-    out.reserve(60 + r.levelName.size() + r.inputs.size() * 9);
+    out.reserve(64 + r.levelName.size() + r.inputs.size() * 9+r.probes.size()*24);
     auto put = [&](uint64_t n, unsigned bytes) {
         for (unsigned j = 0; j < bytes; ++j) out.push_back(uint8_t(n >> (8*j)));
     };
     put(0x31524350,4); // PCR1, little endian
-    put(4,4); put(r.ticksPerSecond,4); put(r.level,8); put(r.inputs.size(),8);
+    put(5,4); put(r.ticksPerSecond,4); put(r.level,8); put(r.inputs.size(),8);
     put(r.createdUnix,8);put(r.endTick,8);put(r.levelHash,8);put(r.levelName.size(),4);
     for(unsigned char c:r.levelName)put(c,1);
+    put(r.probes.size(),4);
     for (auto const& i : r.inputs) {
         put(i.tick,8); put(i.player | (i.button << 1) | (unsigned(i.down) << 3),1);
     }
+    for(auto const&p:r.probes){put(p.tick,8);for(float value:{p.x1,p.y1,p.x2,p.y2})put(std::bit_cast<uint32_t>(value),4);}
     put(checksum(out),4);
     return out;
 }
@@ -74,7 +88,7 @@ inline Replay decode(std::span<uint8_t const> bytes) {
     };
     if(get(4)!=0x31524350)throw std::runtime_error("Unsupported replay format");
     auto version=get(4);
-    if(version<1 || version>4)throw std::runtime_error("Unsupported replay version");
+    if(version<1 || version>5)throw std::runtime_error("Unsupported replay version");
     if(version>=2){
         if(bytes.size()<44)throw std::runtime_error("Truncated replay");
         size_t tail=bytes.size()-4;uint32_t stored=0;
@@ -89,13 +103,20 @@ inline Replay decode(std::span<uint8_t const> bytes) {
         if(length>1024 || length>bytes.size()-cursor)throw std::runtime_error("Invalid level name length");
         r.levelName.reserve(size_t(length));for(uint64_t n=0;n<length;++n)r.levelName.push_back(char(get(1)));
     }
-    if (count > 10000000 || count != (bytes.size()-cursor)/9 || (bytes.size()-cursor)%9)
+    auto probes=version>=5?get(4):0;
+    if (count > 10000000 || probes>100000 || count*9+probes*24!=bytes.size()-cursor)
         throw std::runtime_error("Invalid replay length");
     r.inputs.reserve(size_t(count));
     for (uint64_t j=0; j<count; ++j) {
         auto tick = get(8), flags = get(1);
         if (flags & ~uint64_t(15)) throw std::runtime_error("Unknown input flags");
         r.inputs.push_back({tick,uint8_t(flags&1),uint8_t((flags>>1)&3),bool(flags&8)});
+    }
+    r.probes.reserve(size_t(probes));
+    for(uint64_t n=0;n<probes;++n){
+        Probe p{};p.tick=get(8);
+        for(float* value:{&p.x1,&p.y1,&p.x2,&p.y2})*value=std::bit_cast<float>(uint32_t(get(4)));
+        r.probes.push_back(p);
     }
     validate(r); return r;
 }
