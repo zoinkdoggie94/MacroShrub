@@ -135,12 +135,12 @@ class Manager : public Popup {
     enum class Page {Home, Library, File, Tools};
     Page page=Page::Home;
     CCNode* content=nullptr;
-    void label(std::string const& text,float y,float scale=.55f) {
+    void label(std::string const& text,float y,float scale=.55f,float width=310) {
         auto node=CCLabelBMFont::create(text.c_str(),"chatFont.fnt");node->setScale(scale);
-        node->limitLabelWidth(310,scale,.25f);node->setPosition({180,y});content->addChild(node);
+        node->limitLabelWidth(width,scale,.25f);node->setPosition({180,y});content->addChild(node);
     }
     void button(char const* text,float x,float y,SEL_MenuHandler action,float width=140,bool primary=false) {
-        auto background=NineSlice::create("square02_001.png");
+        auto background=NineSlice::create("rounded.png"_spr);
         background->setContentSize({width,32});background->setColor(primary?ccColor3B{51,119,140}:ccColor3B{58,65,79});
         auto caption=CCLabelBMFont::create(text,"bigFont.fnt");caption->setScale(.4f);
         caption->limitLabelWidth(width-14,.4f,.25f);caption->setPosition({width/2,16});background->addChild(caption);
@@ -164,7 +164,7 @@ class Manager : public Popup {
             setTitle("Saved macros","bigFont.fnt",.65f);
             filename=TextInput::create(225,"Search saved macros","chatFont.fnt");filename->setPosition({145,190});content->addChild(filename);
             button("Find",295,190,menu_selector(Manager::search),65);
-            label(files.empty()?"No saved macros yet":files[selected].stem().string(),145,.65f);
+            label(files.empty()?"No saved macros yet":files[selected].stem().string(),145,.65f,230);
             label(files.empty()?"Record a run, then choose Save & stop":fmt::format("{} of {}",selected+1,files.size()),123,.45f);
             if(!files.empty()){
                 button("<",40,145,menu_selector(Manager::previous),30);button(">",320,145,menu_selector(Manager::next),30);
@@ -260,7 +260,7 @@ class Manager : public Popup {
 public:
     static Manager* create() {
         auto p=new Manager;
-        if(p->init(360,250)) {p->autorelease();p->setup();return p;}
+        if(p->init(360,250,"rounded.png"_spr)) {p->autorelease();p->setup();return p;}
         delete p;return nullptr;
     }
     void setup() {
@@ -276,7 +276,7 @@ class $modify(ShrubPause,PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
         auto menu=CCMenu::create();menu->setPosition({0,0});
-        auto background=NineSlice::create("square02_001.png");background->setContentSize({80,28});background->setColor({42,52,68});
+        auto background=NineSlice::create("rounded.png"_spr);background->setContentSize({80,28});background->setColor({42,52,68});
         auto label=CCLabelBMFont::create("Macros","bigFont.fnt");label->setScale(.35f);label->setPosition({40,14});background->addChild(label);
         auto item=CCMenuItemSpriteExtra::create(background,this,menu_selector(ShrubPause::open));
         item->setPosition({55,25});menu->addChild(item);addChild(menu);

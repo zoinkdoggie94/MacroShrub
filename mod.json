@@ -82,5 +82,10 @@
         "mac"
       ]
     }
+  },
+  "resources": {
+    "sprites": [
+      "resources/rounded.png"
+    ]
   }
 }
