@@ -10,6 +10,10 @@ struct LibraryEntry {
 };
 class Manager : public ActionPopup {
     enum class Page {Recorder,Library,Settings,Showcase,Capture};
+    bool advanced=false;
+    std::string lastVideoStatus;
+    bool lastVideoReady=false;
+    void pollCapture(float){if(page==Page::Capture && (lastVideoStatus!=capture.message() || lastVideoReady!=capture.ready()))refresh();}
     Page page=Page::Recorder;
     std::vector<LibraryEntry> entries;
     std::vector<size_t> visible;
@@ -24,6 +28,7 @@ class Manager : public ActionPopup {
     TextInput* searchBox=nullptr;
     float scroll=Mod::get()->getSavedValue<float>("library-scroll",0.f);
     void onClose(CCObject* sender) override {
+        unschedule(schedule_selector(Manager::pollCapture));
         if(list)scroll=list->getScrollFromTop();
         if(searchBox)query=searchBox->getString();
         Mod::get()->setSavedValue("library-selection",selected.filename().string());
@@ -168,19 +173,25 @@ class Manager : public ActionPopup {
         auto status=capture.active()?"VIDEO CAPTURE":session.mode==Mode::Record?"RECORDING":session.mode==Mode::Play?"PLAYBACK":session.dirty?"UNSAVED DRAFT":session.savedPath.empty()?"READY":"SAVED";
         textAt(content,fmt::format("{}  /  {}x  /  {}",status,session.speed,session.stepping?"frame stepping":"normal stepping"),210,161,.48f,376,session.mode==Mode::Record?ccColor3B{244,156,141}:session.mode==Mode::Play?ccColor3B{110,217,225}:ccColor3B{176,192,210});
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
-        if(idle){
+        if(idle && !session.stepping && session.speed==1.f){
             btn("Record new",112,128,184,[this]{startRecording();},true);
             btn("Play selected",308,128,184,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,has);
         }else{
-            btn(session.mode==Mode::Record?"Save & stop":"Stop playback",210,128,380,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},true);
+            btn(session.mode==Mode::Record?"Save & stop":session.mode==Mode::Play?"Stop playback":"Reset speed / stepping",210,128,380,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},true);
         }
         btn("Save as...",106,93,176,[this]{namedSave();},false,has && session.mode!=Mode::Play);
         btn("My macros",306,93,192,[this]{page=Page::Library;scan();refresh();});
-        label("Recording speed",77,61,.46f,130);
+        if(!advanced && !session.stepping && session.speed==1.f){
+            btn("Advanced controls",108,61,180,[this]{advanced=true;refresh();});
+            auto protectedNow=session.protectedAttempt;label(protectedNow?"Safe mode active":"Normal gameplay",305,61,.49f,180);
+        }else{
+        btn("Basic",43,61,58,[this]{advanced=false;refresh();});
+        label("Speed",96,61,.42f,48);
         for(int i=0;i<3;++i){float v=i==0?.25f:i==1?.5f:1.f;
             btn(fmt::format("{}x",v),167+i*62,61,56,[this,v]{session.speed=v;if(v!=1.f)session.protect(PlayLayer::get());refresh();},session.speed==v);
         }
         btn(session.stepping?"Unfreeze":"Freeze",366,61,76,[this]{session.stepping=!session.stepping;session.pendingSteps=0;if(session.stepping)session.protect(PlayLayer::get());refresh();});
+        }
         if(session.stepping)btn("Queue one frame",210,34,168,[this]{session.pendingSteps=1;notice="One frame queued. Resume the level to advance.";refresh();});
         else if(session.mode==Mode::Play)btn("Branch recording here",210,34,198,[this]{
             NameDialog::show("Name branched take",session.name.substr(0,65)+" branch",[self=Ref(this)](std::string name){controlBranch(name);self->notice="Branched take. Resume to record new inputs.";self->refresh();});
@@ -227,7 +238,7 @@ class Manager : public ActionPopup {
         auto panel=CCLayerColor::create({29,39,52,255},392,111);panel->setPosition({14,102});content->addChild(panel);
         label("Gameplay video",210,201,.78f);
         label(capture.native?"MP4 | game audio | system capture":"AVI | 30 FPS | silent capture",210,178,.52f);
-        auto videoStatus=capture.message();label(videoStatus.empty()?"Choose a macro and record a video.":videoStatus,210,151,.47f,380);
+        auto videoStatus=capture.message();lastVideoStatus=videoStatus;lastVideoReady=capture.ready();label(videoStatus.empty()?"Choose a macro and record a video.":videoStatus,210,151,.47f,380);
         btn(capture.active()?"Finish video":"Record video",210,116,220,[this]{
             if(capture.active()){capture.finish();refresh();return;}
             if(session.mode!=Mode::Idle)throw std::runtime_error("Stop current recording or playback first");
@@ -288,6 +299,6 @@ class Manager : public ActionPopup {
         action(m_buttonMenu,"Compatibility",309,33,186,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback. Other timing-changing mods may also conflict.":"Standalone CBF is not loaded. MacroShrub uses fixed physics ticks; other timing-changing mods may conflict.");},false,true,22);
     }
 public:
-    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}return p;}delete p;return nullptr;}
+    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}p->schedule(schedule_selector(Manager::pollCapture),.25f);return p;}delete p;return nullptr;}
 };
 }

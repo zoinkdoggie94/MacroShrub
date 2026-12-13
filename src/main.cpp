@@ -168,6 +168,7 @@ class $modify(ShrubPause,PauseLayer) {
 class $modify(ShrubGame,GJBaseGameLayer) {
     void update(float dt) {
         auto& s=shrub::session;
+        if(shrub::capture.starting() && static_cast<GJBaseGameLayer*>(PlayLayer::get())==this)return;
         if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && (s.stepping || s.speed!=1.f)) {
             if(!s.protectedAttempt) s.protect(PlayLayer::get());
             if(s.stepping) {if(!s.pendingSteps)return;--s.pendingSteps;dt=1.f/240.f;}

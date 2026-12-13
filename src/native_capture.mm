@@ -69,5 +69,5 @@ extern "C" bool shrub_native_start(const char* path){
     fail(@"Native capture requires iOS 14 or newer");return false;
 }
 extern "C" void shrub_native_stop(){stopNative();}
-extern "C" int shrub_native_state(){return state;}
+extern "C" int shrub_native_state(){if(state==2 && ![RPScreenRecorder sharedRecorder].recording)fail(@"System recording was interrupted");return state;}
 extern "C" const char* shrub_native_status(){return status.c_str();}

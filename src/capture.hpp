@@ -31,6 +31,13 @@ struct Capture {
         return status;
 #endif
     }
+    bool starting()const{
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+        return shrub_native_state()==1;
+#else
+        return false;
+#endif
+    }
     bool ready()const{
 #ifdef MACROSHRUB_NATIVE_CAPTURE
         return shrub_native_state()==4;
