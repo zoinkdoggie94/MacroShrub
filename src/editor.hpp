@@ -2,12 +2,45 @@
 #include <charconv>
 #include "core/edit.hpp"
 namespace shrub {
+class TimelineTouch : public CCLayer {
+    std::function<bool(CCPoint)> begin;
+    std::function<void(CCPoint,bool)> finish;
+    CCNode* ghost=nullptr;
+    CCPoint start{};
+    bool tracking=false;
+public:
+    static TimelineTouch* create(std::function<bool(CCPoint)> b,std::function<void(CCPoint,bool)> e) {
+        auto p=new TimelineTouch;
+        if(!p->init()){delete p;return nullptr;}
+        p->begin=std::move(b);p->finish=std::move(e);p->autorelease();p->setTouchEnabled(true);return p;
+    }
+    void registerWithTouchDispatcher() override {
+        CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this,-128,true);
+    }
+    bool ccTouchBegan(CCTouch* touch,CCEvent*) override {
+        if(tracking)return false;
+        auto p=convertToNodeSpace(touch->getLocation());
+        if(p.x<66 || p.x>398 || p.y<149 || p.y>225 || !begin(p))return false;
+        tracking=true;start=p;ghost=CCLayerColor::create({245,220,146,190},2,13);ghost->setPosition({p.x,p.y-6});addChild(ghost);return true;
+    }
+    void ccTouchMoved(CCTouch* touch,CCEvent*) override {
+        if(!tracking || !ghost)return;auto p=convertToNodeSpace(touch->getLocation());ghost->setPositionX(std::clamp(p.x,66.f,398.f));
+    }
+    void ccTouchEnded(CCTouch* touch,CCEvent*) override {
+        if(!tracking)return;auto keep=Ref(this);auto p=convertToNodeSpace(touch->getLocation());tracking=false;
+        if(ghost){ghost->removeFromParent();ghost=nullptr;}auto callback=finish;callback(p,std::abs(p.x-start.x)>3);
+    }
+    void ccTouchCancelled(CCTouch*,CCEvent*) override {
+        tracking=false;if(ghost){ghost->removeFromParent();ghost=nullptr;}
+    }
+};
 class Editor : public ActionPopup {
     precision::History history{session.replay};
     precision::Replay original=session.replay;
     std::vector<precision::Input> clipboard;
-    size_t selected=0,rangeLast=0;
-    uint64_t windowStart=0,windowSize=240;
+    size_t selected=0,rangeLast=0,dragIndex=0;
+    bool dragMode=false;
+    uint64_t windowStart=0,windowSize=uint64_t(std::clamp(Mod::get()->getSavedValue<int>("editor-zoom",240),8,1048576));
     uint8_t player=0,button=0;bool down=true,rangeMode=false;
     TextInput *frame=nullptr,*range=nullptr,*shift=nullptr;
     CCNode* content=nullptr;
@@ -39,6 +72,14 @@ class Editor : public ActionPopup {
             auto path=precision::availablePath(directory(),name);precision::writeMacro(path,value);
             session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;
             self->original=value;if(self->onSaved)self->onSaved();self->message="Saved: "+session.name;self->refresh();
+        });
+    }
+    void splice(){
+        auto [a,b]=bounds();auto first=history.value().inputs[a].tick,last=history.value().inputs[b].tick;
+        async::spawn(file::pick(file::PickMode::OpenFile,file::FilePickOptions{.filters={{.description="Matching MacroShrub take",.files={"*.shrub"}}}}),[self=Ref(this),first,last](file::PickResult result){
+            if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
+            try{auto take=precision::readMacro(std::filesystem::path(result.unwrap()->string()));self->commit(precision::replaceSegment(self->history.value(),take,first,last),first);}
+            catch(std::exception const&e){alert(e.what());}
         });
     }
     void drawTimeline(uint64_t at){
@@ -73,10 +114,27 @@ class Editor : public ActionPopup {
             float x=66+332.f*float(i.tick-windowStart)/windowSize;
             bool inRange=n>=std::min(selected,rangeLast) && n<=std::max(selected,rangeLast);
             auto mark=CCLayerColor::create(inRange?ccColor4B{250,245,211,255}:i.player?ccColor4B{225,165,90,255}:ccColor4B{90,207,232,255},4,i.down?10:5);
-            auto item=action(m_buttonMenu,"",x,220-lane*13,10,[this,n]{select(n);},false,true,12);
-            static_cast<NineSlice*>(item->getNormalImage())->setOpacity(0);mark->setPosition({3,i.down?1.f:3.f});item->addChild(mark);
+            if(dragMode){mark->setPosition({x-2,220-lane*13-4});content->addChild(mark);}
+            else {auto item=action(m_buttonMenu,"",x,220-lane*13,10,[this,n]{select(n);},false,true,12);
+            static_cast<NineSlice*>(item->getNormalImage())->setOpacity(0);mark->setPosition({3,i.down?1.f:3.f});item->addChild(mark);}
         }
         for(int lane=0;lane<6;++lane)if(held[lane])drawHold(lane,since[lane],until);
+        if(dragMode){
+            auto touch=TimelineTouch::create([this](CCPoint p){
+                auto lane=int(std::lround((220-p.y)/13));if(lane<0 || lane>=6)return false;
+                auto const& inputs=history.value().inputs;float best=10;bool found=false;size_t markers=0;
+                for(size_t n=0;n<inputs.size();++n){auto const&i=inputs[n];if(i.tick<windowStart)continue;if(i.tick>windowStart+windowSize || ++markers>160)break;
+                    if(i.player*3+i.button!=lane)continue;float distance=std::abs(66+332.f*float(i.tick-windowStart)/windowSize-p.x);
+                    if(distance<best){best=distance;dragIndex=n;found=true;}}
+                return found;
+            },[this](CCPoint p,bool moved){
+                auto keep=Ref(this);
+                try{if(!moved){select(dragIndex);return;}
+                    auto target=windowStart+uint64_t(std::lround(std::clamp((p.x-66)/332.f,0.f,1.f)*windowSize));
+                    auto value=precision::moveInput(history.value(),dragIndex,target,selected);rangeLast=selected;auto const&i=value.inputs[selected];player=i.player;button=i.button;down=i.down;commit(std::move(value),target);
+                }catch(std::exception const&e){alert(e.what());}
+            });if(touch){touch->setAnchorPoint({0,0});touch->setPosition({0,0});content->addChild(touch,10);}
+        }
         textAt(content,fmt::format("Frames {} - {}{}",windowStart,until,markers>160?" (zoom in for all inputs)":""),232,143,.4f,332);
     }
     void refresh(uint64_t at=UINT64_MAX){
@@ -90,7 +148,7 @@ class Editor : public ActionPopup {
         btn("Zoom +",115,245,72,[this]{auto center=windowStart+windowSize/2;windowSize=std::max<uint64_t>(8,windowSize/2);windowStart=center>=windowSize/2?center-windowSize/2:0;refresh();});
         btn("Zoom -",194,245,72,[this]{auto center=windowStart+windowSize/2;windowSize=std::min<uint64_t>(1048576,windowSize*2);windowStart=center>=windowSize/2?center-windowSize/2:0;refresh();});
         btn(rangeMode?"Range: on":"Range: off",283,245,94,[this]{rangeMode=!rangeMode;refresh();},rangeMode);
-        btn("Go",373,245,68,[this]{auto target=number(frame);if(target>UINT64_MAX-windowSize)throw std::runtime_error("Frame is too large");windowStart=target;refresh();});
+        btn(dragMode?"Drag: on":"Drag: off",373,245,68,[this]{dragMode=!dragMode;refresh();},dragMode);
         textAt(content,fmt::format("Input {} of {}",r.inputs.empty()?0:selected+1,r.inputs.size()),66,125,.45f,120);
         btn("Prev",28,103,44,[this]{if(selected)select(selected-1);},false,selected>0);
         btn("Next",80,103,48,[this]{select(selected+1);},false,selected+1<r.inputs.size());
@@ -105,15 +163,18 @@ class Editor : public ActionPopup {
         textAt(content,"Shift frames",304,86,.35f,78);shift=field(304,66,78,"Frames","1");
         btn("-",367,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),true),number(frame));},false,!r.inputs.empty());
         btn("+",400,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),false),number(frame));},false,!r.inputs.empty());
-        btn("Copy",37,36,58,[this]{auto [a,b]=bounds();clipboard=precision::copyRange(history.value(),a,b);message=fmt::format("Copied {} inputs. Set a frame, then Paste.",clipboard.size());refresh();},false,!r.inputs.empty());
-        btn("Paste",102,36,58,[this]{commit(precision::pasteRange(history.value(),clipboard,number(frame)),number(frame));},false,!clipboard.empty());
-        btn("Delete",168,36,62,[this]{auto [a,b]=bounds();commit(precision::eraseRange(history.value(),a,b),number(frame));},false,!r.inputs.empty());
-        btn("Undo",232,36,56,[this]{history.undo();refresh();},false,history.canUndo());
-        btn("Redo",294,36,56,[this]{history.redo();refresh();},false,history.canRedo());
-        btn("Save as",371,36,86,[this]{saveCopy();},true,!r.inputs.empty());
-        textAt(content,message.empty()?"Tap an input to inspect. Range selects consecutive inputs.":message,210,12,.39f,398);
+        btn("Copy",37,45,58,[this]{auto [a,b]=bounds();clipboard=precision::copyRange(history.value(),a,b);message=fmt::format("Copied {} inputs. Set a frame, then Paste.",clipboard.size());refresh();},false,!r.inputs.empty());
+        btn("Paste",102,45,58,[this]{commit(precision::pasteRange(history.value(),clipboard,number(frame)),number(frame));},false,!clipboard.empty());
+        btn("Delete",168,45,62,[this]{auto [a,b]=bounds();commit(precision::eraseRange(history.value(),a,b),number(frame));},false,!r.inputs.empty());
+        btn("Undo",232,45,56,[this]{history.undo();refresh();},false,history.canUndo());
+        btn("Redo",294,45,56,[this]{history.redo();refresh();},false,history.canRedo());
+        btn("Save as",371,45,86,[this]{saveCopy();},true,!r.inputs.empty());
+        btn("Go to frame",61,14,102,[this]{auto target=number(frame);windowStart=std::min(target,UINT64_MAX-windowSize);refresh(target);});
+        btn("Splice take",359,14,104,[this]{splice();},false,!r.inputs.empty());
+        textAt(content,message.empty()?(dragMode?"Drag an input horizontally":"Select a range to splice"):message,210,14,.36f,185);
     }
     void onClose(CCObject* sender) override {
+        Mod::get()->setSavedValue("editor-zoom",int(windowSize));
         if(history.value()==original){Popup::onClose(sender);return;}
         createQuickPopup("Unsaved edits","Save a copy before closing, or discard these editor changes.","Keep editing","Discard",[self=Ref(this)](FLAlertLayer*,bool discard){if(discard)self->Popup::onClose(nullptr);});
     }
