@@ -176,6 +176,9 @@ class Manager : public ActionPopup {
         }
         btn(session.stepping?"Unfreeze":"Freeze",366,61,76,[this]{session.stepping=!session.stepping;session.pendingSteps=0;if(session.stepping)session.protect(PlayLayer::get());refresh();});
         if(session.stepping)btn("Queue one frame",210,34,168,[this]{session.pendingSteps=1;notice="One frame queued. Resume the level to advance.";refresh();});
+        else if(session.mode==Mode::Play)btn("Branch recording here",210,34,198,[this]{
+            NameDialog::show("Name branched take",session.name.substr(0,65)+" branch",[self=Ref(this)](std::string name){controlBranch(name);self->notice="Branched take. Resume to record new inputs.";self->refresh();});
+        },true);
         else label("New recordings start at the beginning; earlier takes are kept.",210,35,.42f);
     }
     void library() {
