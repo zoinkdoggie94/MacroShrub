@@ -1,4 +1,5 @@
 #pragma once
+#include "core/trace.hpp"
 namespace shrub {
 struct LibraryEntry {
     std::filesystem::path path;
@@ -8,7 +9,7 @@ struct LibraryEntry {
     std::filesystem::file_time_type modified;
 };
 class Manager : public ActionPopup {
-    enum class Page {Recorder,Library,Settings};
+    enum class Page {Recorder,Library,Settings,Showcase};
     Page page=Page::Recorder;
     std::vector<LibraryEntry> entries;
     std::vector<size_t> visible;
@@ -154,16 +155,17 @@ class Manager : public ActionPopup {
         btn("Recorder",65,234,94,[this]{rememberLibrary();page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
         btn("Library",167,234,94,[this]{rememberLibrary();page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
         btn("Editor",267,234,90,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
-        btn("Settings",363,234,84,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
-        if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else settings();
+        btn("Settings",363,234,84,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings||page==Page::Showcase);
+        if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Showcase)showcase();else settings();
         label(notice.empty()?(session.protectedAttempt?"Protected attempt - legitimate progress is disabled":"No gameplay overlay - controls stay in this menu"):notice,210,15,.43f,386);
     }
     void recorder() {
-        label(session.name.empty()?"No recording selected":session.name,210,200,.8f,378);
+        auto panel=CCLayerColor::create({30,41,54,255},392,64);panel->setPosition({14,151});content->addChild(panel);
+        label(session.name.empty()?"No recording selected":session.name,210,201,.82f,378);
         auto const&r=session.replay;
         label(fmt::format("{}  |  {}  |  {} inputs",r.levelName.empty()?"Open a level to record":r.levelName,duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()),210,179,.48f);
         auto status=session.mode==Mode::Record?"RECORDING":session.mode==Mode::Play?"PLAYBACK":session.dirty?"UNSAVED DRAFT":session.savedPath.empty()?"READY":"SAVED";
-        label(fmt::format("{}  /  {}x  /  {}",status,session.speed,session.stepping?"frame stepping":"normal stepping"),210,159,.47f);
+        textAt(content,fmt::format("{}  /  {}x  /  {}",status,session.speed,session.stepping?"frame stepping":"normal stepping"),210,161,.48f,376,session.mode==Mode::Record?ccColor3B{244,156,141}:session.mode==Mode::Play?ccColor3B{110,217,225}:ccColor3B{176,192,210});
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
         btn("New recording",84,128,132,[this]{startRecording();},true,idle);
         btn("Play",224,128,132,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,idle&&has);
@@ -216,6 +218,29 @@ class Manager : public ActionPopup {
         btn("Trash",368,63,66,[this]{remove();},false,has);
         btn("Import",368,32,66,[this]{importMacro();},false,idle);
     }
+    void showcase() {
+        auto const& r=session.replay;
+        label("Recorded trajectory",210,203,.7f);
+        label("Position samples, not a live physics prediction",210,184,.44f);
+        if(r.probes.empty()){label("Record a take to collect position samples.",210,114,.55f);return;}
+        auto bounds=precision::traceBounds(r);
+        auto panel=CCLayerColor::create({17,24,35,255},360,100);panel->setPosition({30,65});content->addChild(panel);
+        auto stride=std::max<size_t>(1,(r.probes.size()+599)/600);
+        for(size_t n=0;n<r.probes.size();n+=stride){auto const&p=r.probes[n];
+            for(int player=0;player<2;++player){auto point=precision::tracePoint(bounds,player?p.x2:p.x1,player?p.y2:p.y1,352,92);
+                auto dot=CCLayerColor::create(player?ccColor4B{240,177,102,210}:ccColor4B{90,207,232,230},2,2);
+                dot->setPosition({4+point.first,4+point.second});panel->addChild(dot);}
+        }
+        label(fmt::format("{} samples  |  Cyan P1  /  Amber P2",r.probes.size()),210,51,.43f);
+        btn("Export animated GIF",210,29,186,[this]{
+            auto replay=session.replay;
+            async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="Animated trajectory GIF",.files={"*.gif"}}}}),[replay=std::move(replay)](file::PickResult result){
+                if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
+                try{auto path=std::filesystem::path(result.unwrap()->string());if(path.extension()!=".gif")path+=".gif";precision::writeTraceGif(path,replay);alert("Animated trajectory exported (not gameplay footage)");}
+                catch(std::exception const&e){alert(e.what());}
+            });
+        },true);
+    }
     void settings() {
         label("Recording and playback",210,202,.65f);
         btn("End: "+endBehavior,113,169,186,[this]{endBehavior=endBehavior=="Release"?"Hold":endBehavior=="Hold"?"Pause":"Release";Mod::get()->setSettingValue<std::string>("end-behavior",endBehavior);refresh();});
@@ -226,7 +251,7 @@ class Manager : public ActionPopup {
         btn("Replay diagnostics",113,97,186,[]{alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}\n{}",session.lateInputs,session.positionMismatches,session.firstMismatch.empty()?"No divergence detected":session.firstMismatch,session.error.empty()?"No reported errors":session.error));});
         btn("Restore Trash",309,97,186,[this]{restoreTrash();});
         btn("Export current macro",113,61,186,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
-        btn("How to use",309,61,186,[]{alert("Record: name a take, resume, then pause and Save & stop.\nLibrary: select a named recording, then Load & play.\nEditor: edit a draft and save a new copy.\nFreeze: queue one frame here, then resume.\nEarlier recordings are kept; Trash is recoverable.");});
+        btn("Showcase / trace",309,61,186,[this]{page=Page::Showcase;refresh();});
         label("Keyboard shortcuts are in Geode's MacroShrub settings.",210,34,.42f);
     }
 public:
