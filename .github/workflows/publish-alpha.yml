@@ -1,0 +1,46 @@
+name: Publish validated alpha artifact
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/publish-alpha.yml
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MacroShrub-development
+          path: release
+          run-id: 49056449210
+          github-token: ${{ github.token }}
+      - name: Verify exact previously successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/zoinkdoggie94/MacroShrub/actions/runs/49056449210 > run.json
+          python - <<'PY'
+          import json,hashlib,pathlib
+          run=json.load(open('run.json'))
+          assert run['conclusion']=='success'
+          assert run['head_sha']=='bf25a68df013c51e667fdd0bafc3e5c7d8775e5e'
+          p=pathlib.Path('release/zoinkdoggie94.macroshrub.geode')
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          assert digest=='930d3331aa10612f1472a9fa257a0567f893d18c9a5582619b31198b2877858c'
+          pathlib.Path('release/SHA256SUMS.txt').write_text(digest+'  '+p.name+'\n')
+          PY
+          python tools/validate_package.py release/zoinkdoggie94.macroshrub.geode
+      - name: Publish alpha with limitations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v0.1.0-alpha.1 --repo zoinkdoggie94/MacroShrub >/dev/null 2>&1; then
+            gh release upload v0.1.0-alpha.1 release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --clobber
+            gh release edit v0.1.0-alpha.1 --repo zoinkdoggie94/MacroShrub --draft=false --prerelease --notes-file docs/RELEASE_ALPHA.md
+          else
+            gh release create v0.1.0-alpha.1 release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --target bf25a68df013c51e667fdd0bafc3e5c7d8775e5e --title 'MacroShrub 0.1.0-alpha.1' --notes-file docs/RELEASE_ALPHA.md --prerelease
+          fi
