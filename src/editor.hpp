@@ -70,7 +70,7 @@ class Editor : public ActionPopup {
             if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before saving edits");
             if(session.dirty && !session.replay.inputs.empty())save();
             auto path=precision::availablePath(directory(),name);precision::writeMacro(path,value);
-            session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;
+            session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
             self->original=value;if(self->onSaved)self->onSaved();self->message="Saved: "+session.name;self->refresh();
         });
     }
@@ -166,8 +166,8 @@ class Editor : public ActionPopup {
         btn("Copy",37,36,58,[this]{auto [a,b]=bounds();clipboard=precision::copyRange(history.value(),a,b);message=fmt::format("Copied {} inputs. Set a frame, then Paste.",clipboard.size());refresh();},false,!r.inputs.empty());
         btn("Paste",102,36,58,[this]{commit(precision::pasteRange(history.value(),clipboard,number(frame)),number(frame));},false,!clipboard.empty());
         btn("Delete",168,36,62,[this]{auto [a,b]=bounds();commit(precision::eraseRange(history.value(),a,b),number(frame));},false,!r.inputs.empty());
-        btn("Undo",232,36,56,[this]{history.undo();refresh();},false,history.canUndo());
-        btn("Redo",294,36,56,[this]{history.redo();refresh();},false,history.canRedo());
+        btn("Undo",232,36,56,[this]{history.undo();if(!history.value().inputs.empty()){rangeMode=false;select(std::min(selected,history.value().inputs.size()-1));}else refresh(0);},false,history.canUndo());
+        btn("Redo",294,36,56,[this]{history.redo();if(!history.value().inputs.empty()){rangeMode=false;select(std::min(selected,history.value().inputs.size()-1));}else refresh(0);},false,history.canRedo());
         btn("Save as",371,36,86,[this]{saveCopy();},true,!r.inputs.empty());
         action(m_buttonMenu,"Go to frame",61,11,102,[this]{auto target=number(frame);windowStart=std::min(target,UINT64_MAX-windowSize);refresh(target);},false,true,18);
         action(m_buttonMenu,"Splice take",359,11,104,[this]{splice();},false,!r.inputs.empty(),18);

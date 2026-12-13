@@ -1,5 +1,6 @@
 #pragma once
 #include "core/trace.hpp"
+#include <map>
 namespace shrub {
 struct LibraryEntry {
     std::filesystem::path path;
@@ -7,6 +8,7 @@ struct LibraryEntry {
     uint64_t levelID=0,hash=0,created=0,inputs=0,ticks=0;
     uint32_t tps=240;
     std::filesystem::file_time_type modified;
+    uintmax_t bytes=0;
 };
 class Manager : public ActionPopup {
     enum class Page {Recorder,Library,Settings,Showcase,Capture};
@@ -17,6 +19,8 @@ class Manager : public ActionPopup {
     void pollCapture(float){if(page==Page::Capture && (lastVideoStatus!=capture.message() || lastVideoReady!=capture.ready() || lastVideoActive!=capture.active()))refresh();}
     Page page=Page::Recorder;
     std::vector<LibraryEntry> entries;
+    inline static std::map<std::filesystem::path,LibraryEntry> metadata;
+    size_t libraryLimit=60;
     std::vector<size_t> visible;
     std::filesystem::path selected,trashed;
     std::string query=Mod::get()->getSavedValue<std::string>("library-query",""),notice;
@@ -51,13 +55,18 @@ class Manager : public ActionPopup {
     void label(std::string const& s,float x,float y,float scale=.55f,float width=380){textAt(content,s,x,y,scale,width);}
     void btn(std::string const& s,float x,float y,float width,std::function<void()> fn,bool active=false,bool enabled=true){action(m_buttonMenu,s,x,y,width,std::move(fn),active,enabled);}
     void scan() {
-        entries.clear();
-        for(auto const& f:std::filesystem::directory_iterator(directory()))if(f.is_regular_file() && f.path().extension()==".shrub") {
-            LibraryEntry e;e.path=f.path();e.name=f.path().stem().string();e.modified=f.last_write_time();
-            try{auto r=precision::readMacro(e.path);e.level=r.levelName;e.levelID=r.level;e.hash=r.levelHash;e.created=r.createdUnix;e.inputs=r.inputs.size();e.ticks=precision::durationTicks(r);e.tps=r.ticksPerSecond;}
+        entries.clear();std::map<std::filesystem::path,LibraryEntry> next;
+        for(auto const& f:std::filesystem::directory_iterator(directory())){
+            std::error_code ec;if(!f.is_regular_file(ec)||ec||f.path().extension()!=".shrub")continue;
+            LibraryEntry e;e.path=f.path();e.name=f.path().stem().string();e.modified=f.last_write_time(ec);if(ec)continue;
+            e.bytes=f.file_size(ec);if(ec)continue;
+            auto cached=metadata.find(e.path);
+            if(cached!=metadata.end()&&cached->second.modified==e.modified&&cached->second.bytes==e.bytes)e=cached->second;
+            else try{auto r=precision::readMacro(e.path);e.level=r.levelName;e.levelID=r.level;e.hash=r.levelHash;e.created=r.createdUnix;e.inputs=r.inputs.size();e.ticks=precision::durationTicks(r);e.tps=r.ticksPerSecond;}
             catch(std::exception const& error){e.error=error.what();}
-            entries.push_back(std::move(e));
+            next.emplace(e.path,e);entries.push_back(std::move(e));
         }
+        metadata.swap(next);
         sort();
     }
     void sort(){std::stable_sort(entries.begin(),entries.end(),[&](auto const&a,auto const&b){
@@ -88,7 +97,7 @@ class Manager : public ActionPopup {
     void rename(bool duplicate) {
         auto e=chosen();
         if(!duplicate && session.mode!=Mode::Idle && session.savedPath==e.path)throw std::runtime_error("Stop before renaming the active recording");
-        NameDialog::show(duplicate?"Duplicate macro":"Rename macro",e.name+(duplicate?" copy":""),[self=Ref(this),e,duplicate](std::string name){
+        NameDialog::show(duplicate?"Duplicate macro":"Rename macro",duplicate?e.name.substr(0,70)+" copy":e.name,[self=Ref(this),e,duplicate](std::string name){
             if(!duplicate && name==e.name)return;
             if(precision::nameExists(directory(),name))throw std::runtime_error("That name already exists; choose another");
             auto dest=directory()/(name+".shrub");
@@ -131,7 +140,9 @@ class Manager : public ActionPopup {
             try {
                 if(session.mode!=Mode::Idle)throw std::runtime_error("Import cancelled because recording or playback started");
                 auto path=std::filesystem::path(result.unwrap()->string());auto r=path.extension()==".json"?importGdr(path):precision::readMacro(path);
-                self->preserveDraft();session.stop();session.replay=std::move(r);session.name=precision::macroName(path.stem().string());session.savedPath.clear();session.dirty=true;
+                if(r.inputs.empty())throw std::runtime_error("This macro contains no inputs");
+                auto name=precision::macroName(path.stem().string());
+                self->preserveDraft();session.stop();session.replay=std::move(r);session.name=std::move(name);session.savedPath.clear();session.dirty=true;
                 save();self->selected=session.savedPath;self->notice="Imported: "+session.name;self->scan();self->refresh();
             }catch(std::exception const&e){alert(e.what());}
         });
@@ -164,19 +175,20 @@ class Manager : public ActionPopup {
         btn("Showcase",290,234,86,[this]{rememberLibrary();page=Page::Capture;notice.clear();refresh();},page==Page::Showcase||page==Page::Capture);
         btn("Settings",371,234,70,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
         if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Showcase)showcase();else if(page==Page::Capture)videoPage();else settings();
-        label(notice.empty()?(session.protectedAttempt?"Safe mode: progress is not saved":"Record or play macros from the pause menu"):notice,210,15,.43f,386);
+        auto footer=!notice.empty()?notice:!session.error.empty()?session.error:session.protectedAttempt?"Safe mode: progress is not saved":"Record or play macros from the pause menu";
+        textAt(content,footer,210,9,.43f,386,notice.empty()&&!session.error.empty()?ccColor3B{244,156,141}:ccColor3B{165,184,201});
     }
     void recorder() {
-        auto panel=CCLayerColor::create({30,41,54,255},392,64);panel->setPosition({14,151});content->addChild(panel);
-        label(session.name.empty()?"No recording selected":session.name,210,201,.82f,378);
+        auto panel=NineSlice::create("rounded.png"_spr);panel->setContentSize({392,64});panel->setColor({30,41,54});panel->setAnchorPoint({0,0});panel->setPosition({14,151});content->addChild(panel);
+        label(session.name.empty()?"Ready to record":session.name,210,201,.86f,378);
         auto const&r=session.replay;
         label(fmt::format("{}  |  {}  |  {} inputs",r.levelName.empty()?"Open a level to record":r.levelName,duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()),210,179,.48f);
         auto status=capture.active()?"VIDEO CAPTURE":session.mode==Mode::Record?"RECORDING":session.mode==Mode::Play?"PLAYBACK":session.dirty?"UNSAVED DRAFT":session.savedPath.empty()?"READY":"SAVED";
-        textAt(content,fmt::format("{}  /  {}x  /  {}",status,session.speed,session.stepping?"frame stepping":"normal stepping"),210,161,.48f,376,session.mode==Mode::Record?ccColor3B{244,156,141}:session.mode==Mode::Play?ccColor3B{110,217,225}:ccColor3B{176,192,210});
+        textAt(content,fmt::format("{}  |  {}x{}",status,session.speed,session.stepping?"  |  Frozen":""),210,161,.48f,376,session.mode==Mode::Record?ccColor3B{244,156,141}:session.mode==Mode::Play?ccColor3B{110,217,225}:ccColor3B{176,192,210});
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
         if(idle && !session.stepping && session.speed==1.f){
             btn("Record new",112,128,184,[this]{startRecording();},true);
-            btn("Play selected",308,128,184,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,has);
+            btn("Play macro",308,128,184,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,has);
         }else{
             btn(session.mode==Mode::Record?"Save & stop":session.mode==Mode::Play?"Stop playback":"Reset speed / stepping",210,128,380,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},true);
         }
@@ -197,7 +209,8 @@ class Manager : public ActionPopup {
         else if(session.mode==Mode::Play)btn("Branch recording here",210,34,198,[this]{
             NameDialog::show("Name branched take",session.name.substr(0,65)+" branch",[self=Ref(this)](std::string name){controlBranch(name);self->notice="Branched take. Resume to record new inputs.";self->refresh();});
         },true,!capture.active()&&!session.endApplied);
-        else label("New recordings start at the beginning; earlier takes are kept.",210,35,.42f);
+        else if(!has)label("Tap Record new to create your first macro.",210,35,.47f);
+        else label("Your original recording is always preserved.",210,35,.45f);
     }
     void library() {
         auto detailPanel=CCLayerColor::create({30,41,54,255},150,184);detailPanel->setPosition({256,19});content->addChild(detailPanel);
@@ -208,9 +221,10 @@ class Manager : public ActionPopup {
         btn(favoritesOnly?"Starred":"All",227,168,58,[this]{query=searchBox->getString();favoritesOnly=!favoritesOnly;scroll=0;refresh();},favoritesOnly);
         filterRows();
         list=ScrollLayer::create(CCSize{232,117});list->setPosition({16,36});content->addChild(list);
-        auto height=std::max(117.f,float(visible.size())*42);list->m_contentLayer->setContentSize({232,height});
+        auto shown=std::min(visible.size(),libraryLimit);bool more=shown<visible.size();
+        auto height=std::max(117.f,float(shown+(more?1:0))*42);list->m_contentLayer->setContentSize({232,height});
         auto menu=CCMenu::create();menu->setPosition({0,0});list->m_contentLayer->addChild(menu);
-        for(size_t n=0;n<visible.size();++n){auto e=entries[visible[n]];float y=height-21-42*n;
+        for(size_t n=0;n<shown;++n){auto e=entries[visible[n]];float y=height-21-42*n;
             action(menu,"",116,y,228,[this,path=e.path]{query=searchBox->getString();scroll=list->getScrollFromTop();selected=path;refresh();},selected==e.path,true,39);
             // Labels belong to the row, and therefore follow its press animation and clipping.
             auto item=static_cast<CCNode*>(menu->getChildren()->lastObject());
@@ -218,10 +232,11 @@ class Manager : public ActionPopup {
             auto info=e.error.empty()?fmt::format("{} / {} / {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable file - select for details";
             textAt(item,info,114,10.5f,.4f,214,{165,184,201});
         }
+        if(more)action(menu,fmt::format("Show more ({} of {})",shown,visible.size()),116,height-21-42*shown,228,[this]{rememberLibrary();libraryLimit+=60;refresh();},false,true,39);
         list->scrollToTop();list->scrollToFromTop(scroll);
         if(visible.empty())textAt(list->m_contentLayer,query.empty() && !favoritesOnly && !currentLevel?"No recordings here yet":"No matching recordings",116,62,.5f,220);
         auto it=std::find_if(entries.begin(),entries.end(),[this](auto const&e){return e.path==selected;});
-        bool has=it!=entries.end() && std::any_of(visible.begin(),visible.end(),[&](size_t n){return entries[n].path==selected;}),valid=has&&it->error.empty();
+        bool has=it!=entries.end() && std::any_of(visible.begin(),visible.begin()+shown,[&](size_t n){return entries[n].path==selected;}),valid=has&&it->error.empty();
         bool idle=session.mode==Mode::Idle;
         btn(has && favorite(selected)?"Unstar":"Star",294,32,62,[this]{rememberLibrary();setFavorite(selected,!favorite(selected));refresh();},has && favorite(selected),has);
         label(has?it->name:"Select a recording",332,202,.58f,142);
@@ -300,6 +315,6 @@ class Manager : public ActionPopup {
         action(m_buttonMenu,"Compatibility",309,33,186,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback. Other timing-changing mods may also conflict.":"Standalone CBF is not loaded. MacroShrub uses fixed physics ticks; other timing-changing mods may conflict.");},false,true,22);
     }
 public:
-    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}p->schedule(schedule_selector(Manager::pollCapture),.25f);return p;}delete p;return nullptr;}
+    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}p->schedule(schedule_selector(Manager::pollCapture),.25f);return p;}delete p;return nullptr;}
 };
 }
