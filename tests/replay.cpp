@@ -2,6 +2,7 @@
 #include "edit.hpp"
 #include "journal.hpp"
 #include "storage.hpp"
+#include "trace.hpp"
 #include <iostream>
 #include <random>
 using namespace precision;
@@ -41,6 +42,15 @@ int main() {
     rejects([&]{shiftRange(r,0,0,1,true);});rejects([&]{eraseRange(r,3,1);});
     auto high=r;high.inputs.back().tick=std::numeric_limits<uint64_t>::max();rejects([&]{shiftRange(high,5,5,1,false);});
     check(r.inputs[1].tick==3);
+    size_t movedIndex=0;auto moved=moveInput(r,1,8,movedIndex);check(moved.inputs[movedIndex].tick==8 && moved.probes.empty());
+    auto branch=branchPrefix(r,4,3);check(branch.inputs.size()==4 && branch.endTick==3 && branch.probes.size()==1);
+    rejects([&]{branchPrefix(r,2,7);});
+    auto same=replaceSegment(r,r,3,7);check(same.inputs==r.inputs && same.probes.empty());
+    auto wrong=r;wrong.levelHash++;rejects([&]{replaceSegment(r,wrong,3,7);});
+    auto incompatible=r;incompatible.inputs[1].down=false;rejects([&]{replaceSegment(r,incompatible,7,9);});
+    auto gif=std::filesystem::temp_directory_path()/"macroshrub-trace-test.gif";std::filesystem::remove(gif);
+    writeTraceGif(gif,r);std::ifstream image(gif,std::ios::binary);char signature[6]{};image.read(signature,6);check(std::string(signature,6)=="GIF89a");image.close();
+    rejects([&]{writeTraceGif(gif,r);});std::filesystem::remove(gif);
     History bounded(r);for(int n=0;n<100;++n)bounded.commit(r);
     unsigned undos=0;while(bounded.undo())++undos;check(undos==32);
     auto copied=copyRange(r,1,3);check(copied.size()==3 && copied.front().tick==0);
