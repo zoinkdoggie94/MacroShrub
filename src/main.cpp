@@ -28,7 +28,7 @@ struct Session {
     bool injecting=false, protectedAttempt=false, originalTest=false;
     uint64_t frame=0;
     bool stepping=false; unsigned pendingSteps=0; float speed=1.f;
-    std::string error;
+    std::string error,firstMismatch;
     std::string name,recordingName;
     std::filesystem::path savedPath;
     bool dirty=false;
@@ -187,7 +187,12 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             }
             if(s.mode==shrub::Mode::Play)while(s.probeCursor<s.replay.probes.size() && s.replay.probes[s.probeCursor].tick<=s.frame) {
                 auto const& sample=s.replay.probes[s.probeCursor++];auto a=m_player1->getPosition(),b=m_player2->getPosition();
-                if(sample.tick!=s.frame || std::abs(a.x-sample.x1)>.5f || std::abs(a.y-sample.y1)>.5f || std::abs(b.x-sample.x2)>.5f || std::abs(b.y-sample.y2)>.5f)++s.positionMismatches;
+                bool p1=std::abs(a.x-sample.x1)>.5f || std::abs(a.y-sample.y1)>.5f;
+                bool p2=std::abs(b.x-sample.x2)>.5f || std::abs(b.y-sample.y2)>.5f;
+                if(sample.tick!=s.frame || p1 || p2){
+                    ++s.positionMismatches;
+                    if(s.firstMismatch.empty())s.firstMismatch=fmt::format("First position mismatch at frame {} ({})",sample.tick,sample.tick!=s.frame?"sample skipped":p1&&p2?"P1 and P2":p1?"P1":"P2");
+                }
             }
         }
         if(s.mode==shrub::Mode::Play) {
@@ -195,7 +200,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             s.injecting=true;
             while(s.cursor<s.replay.inputs.size() && s.replay.inputs[s.cursor].tick<=s.frame) {
                 auto const& i=s.replay.inputs[s.cursor++];
-                if(i.tick<s.frame)++s.lateInputs;
+                if(i.tick<s.frame){++s.lateInputs;if(s.firstMismatch.empty())s.firstMismatch=fmt::format("First late input: frame {} played at {} (P{})",i.tick,s.frame,int(i.player)+1);}
                 GJBaseGameLayer::handleButton(i.down,i.button+1,i.player==0);
             }
             auto end=s.replay.endTick;
@@ -204,6 +209,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 s.endApplied=true;
                 if(shrub::endBehavior!="Hold")for(int b=1;b<=3;++b){GJBaseGameLayer::handleButton(false,b,true);GJBaseGameLayer::handleButton(false,b,false);}
                 if(shrub::endBehavior=="Pause"){s.stepping=true;s.pendingSteps=0;s.pausedAtEnd=true;}
+                else if(shrub::endBehavior=="Release"){s.mode=shrub::Mode::Idle;}
             }
             s.injecting=false;
         }
@@ -246,7 +252,7 @@ class $modify(ShrubPlay,PlayLayer) {
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
-        s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.endApplied=false;
+        s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.firstMismatch.clear();s.endApplied=false;
         if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
         if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
@@ -273,7 +279,7 @@ class $modify(ShrubPlay,PlayLayer) {
     void onQuit() {
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
-        s.restoreProgress();PlayLayer::onQuit();s.restoreProgress();s.stop();s.protectedAttempt=false;s.progress.reset();
+        s.restoreProgress();s.stop();PlayLayer::onQuit();s.restoreProgress();s.protectedAttempt=false;s.progress.reset();
     }
 };
 class $modify(ShrubLevel,GJGameLevel) {

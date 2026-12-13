@@ -65,6 +65,7 @@ class Manager : public ActionPopup {
     void namedSave() {
         if(session.replay.inputs.empty())throw std::runtime_error("Record some inputs before saving");
         NameDialog::show("Save recording",session.name.empty()?defaultName():session.name,[self=Ref(this)](std::string name){
+            if(session.mode==Mode::Play)throw std::runtime_error("Stop playback before saving");
             auto previousName=session.name,previousRecordingName=session.recordingName;
             session.name=name;if(session.mode==Mode::Record)session.recordingName=name;
             try{save(true);}catch(...){session.name=previousName;session.recordingName=previousRecordingName;throw;}self->notice="Saved: "+session.name;self->selected=session.savedPath;self->scan();self->refresh();
@@ -111,9 +112,10 @@ class Manager : public ActionPopup {
     }
     void openSelected(bool playNow) {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before loading another macro");
-        auto e=chosen();load(e.path);notice="Loaded: "+session.name;
-        if(playNow){controlPlay();notice="Playback ready. Resume the level.";}
-        page=Page::Recorder;refresh();
+        auto e=chosen();rememberLibrary();load(e.path);notice="Loaded: "+session.name;
+        page=Page::Recorder;
+        if(playNow){try{controlPlay();notice="Playback ready. Resume the level.";}catch(...){refresh();throw;}}
+        refresh();
     }
     void importMacro() {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before importing");
@@ -218,13 +220,13 @@ class Manager : public ActionPopup {
         auto automatic=Mod::get()->getSettingValue<bool>("auto-safe-mode"),manual=Mod::get()->getSettingValue<bool>("safe-mode");
         btn(automatic?"Auto protection: on":"Auto protection: off",113,133,186,[this,automatic]{Mod::get()->setSettingValue<bool>("auto-safe-mode",!automatic);refresh();},automatic);
         btn(manual?"Always protect: on":"Always protect: off",309,133,186,[this,manual]{Mod::get()->setSettingValue<bool>("safe-mode",!manual);refresh();},manual);
-        btn("Replay diagnostics",113,97,186,[]{alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}",session.lateInputs,session.positionMismatches,session.error.empty()?"No reported errors":session.error));});
+        btn("Replay diagnostics",113,97,186,[]{alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}\n{}",session.lateInputs,session.positionMismatches,session.firstMismatch.empty()?"No divergence detected":session.firstMismatch,session.error.empty()?"No reported errors":session.error));});
         btn("Restore Trash",309,97,186,[this]{restoreTrash();});
         btn("Export current macro",113,61,186,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
         btn("How to use",309,61,186,[]{alert("Record: name a take, resume, then pause and Save & stop.\nLibrary: select a named recording, then Load & play.\nEditor: edit a draft and save a new copy.\nFreeze: queue one frame here, then resume.\nEarlier recordings are kept; Trash is recoverable.");});
         label("Keyboard shortcuts are in Geode's MacroShrub settings.",210,34,.42f);
     }
 public:
-    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);p->selected=session.savedPath.empty()?directory()/std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename():session.savedPath;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}return p;}delete p;return nullptr;}
+    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}return p;}delete p;return nullptr;}
 };
 }

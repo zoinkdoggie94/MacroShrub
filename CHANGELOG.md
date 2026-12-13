@@ -1,3 +1,10 @@
+# v0.1.0-alpha.4
+
+- Star recordings and filter the library to favorites; remember search, filters, selection and scroll position.
+- Improve recording/playback transitions, preserve drafts on recording-capacity exhaustion, and retain protection after playback ends.
+- Add a timeline ruler and input-frame playhead with centered zoom; preserve unsaved drafts before saving editor copies.
+- Display the first detected timing or position divergence in diagnostics.
+
 # v0.1.0-alpha.3
 
 - Named recording workflow and searchable, scrollable macro library with metadata, level filter, sorting, rename/copy/export, and recoverable Trash.

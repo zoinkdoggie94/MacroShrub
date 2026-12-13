@@ -41,12 +41,18 @@ class Editor : public ActionPopup {
             self->original=value;if(self->onSaved)self->onSaved();self->message="Saved: "+session.name;self->refresh();
         });
     }
-    void drawTimeline(){
+    void drawTimeline(uint64_t at){
         windowStart=std::min(windowStart,UINT64_MAX-windowSize);
         // Six stable lanes: player and button never share the same hit target.
         char const* names[]={"P1 Jump","P1 Left","P1 Right","P2 Jump","P2 Left","P2 Right"};
         auto const& inputs=history.value().inputs;
         auto until=windowStart+windowSize;
+        // The ruler and playhead refer to recorded input frames, not live physics.
+        for(int n=0;n<=4;++n){float x=66+332.f*n/4;auto tick=windowStart+windowSize*n/4;
+            auto grid=CCLayerColor::create({58,69,84,170},1,68);grid->setPosition({x,153});content->addChild(grid);
+            textAt(content,std::to_string(tick),x,229,.33f,65,{165,184,201});
+        }
+        if(at>=windowStart && at<=until){auto playhead=CCLayerColor::create({245,220,146,220},1,73);playhead->setPosition({66+332.f*float(at-windowStart)/windowSize,151});content->addChild(playhead);}
         for(int lane=0;lane<6;++lane){float y=220-lane*13;
             textAt(content,names[lane],36,y,.35f,58);
             auto line=CCLayerColor::create({65,76,91,255},332,1);line->setPosition({66,y});content->addChild(line);
@@ -78,11 +84,11 @@ class Editor : public ActionPopup {
         content->removeAllChildren();clearActions();frame=range=shift=nullptr;
         auto const& r=history.value();if(!r.inputs.empty()){selected=std::min(selected,r.inputs.size()-1);rangeLast=std::min(rangeLast,r.inputs.size()-1);}else selected=rangeLast=0;
         setTitle("Input editor","bigFont.fnt",.5f);
-        drawTimeline();
+        drawTimeline(at);
         btn("<",24,245,28,[this]{windowStart=windowStart>windowSize?windowStart-windowSize:0;refresh();});
         btn(">",58,245,28,[this]{if(windowStart>UINT64_MAX-windowSize*2)throw std::runtime_error("End of timeline");windowStart+=windowSize;refresh();});
-        btn("Zoom +",115,245,72,[this]{windowSize=std::max<uint64_t>(8,windowSize/2);refresh();});
-        btn("Zoom -",194,245,72,[this]{windowSize=std::min<uint64_t>(1048576,windowSize*2);refresh();});
+        btn("Zoom +",115,245,72,[this]{auto center=windowStart+windowSize/2;windowSize=std::max<uint64_t>(8,windowSize/2);windowStart=center>=windowSize/2?center-windowSize/2:0;refresh();});
+        btn("Zoom -",194,245,72,[this]{auto center=windowStart+windowSize/2;windowSize=std::min<uint64_t>(1048576,windowSize*2);windowStart=center>=windowSize/2?center-windowSize/2:0;refresh();});
         btn(rangeMode?"Range: on":"Range: off",283,245,94,[this]{rangeMode=!rangeMode;refresh();},rangeMode);
         btn("Go",373,245,68,[this]{auto target=number(frame);if(target>UINT64_MAX-windowSize)throw std::runtime_error("Frame is too large");windowStart=target;refresh();});
         textAt(content,fmt::format("Input {} of {}",r.inputs.empty()?0:selected+1,r.inputs.size()),66,125,.45f,120);
