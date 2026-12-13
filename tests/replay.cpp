@@ -6,8 +6,9 @@
 #include "avi.hpp"
 #include <iostream>
 #include <random>
+#include <source_location>
 using namespace precision;
-void check(bool b) { if(!b) throw std::runtime_error("Test assertion failed"); }
+void check(bool b, std::source_location where=std::source_location::current()) { if(!b) throw std::runtime_error("Test assertion failed at line "+std::to_string(where.line())); }
 template<class F> void rejects(F f) { bool rejected=false; try { f(); } catch(std::runtime_error const&) { rejected=true; } check(rejected); }
 int main() {
     Replay r{1000000,123,{{0,0,0,true},{3,1,2,true},{3,0,0,false},{3,0,0,true},{7,1,2,false},{9,0,0,false}}};
@@ -35,7 +36,8 @@ int main() {
     guard.begin(false); check(!guard.protectedAttempt()); guard.begin(true); check(guard.protectedAttempt());
     History h(r); auto edited=r; edited.inputs.pop_back(); h.commit(edited);edited.probes.clear();
     check(h.undo() && h.value()==r); check(h.redo() && h.value()==edited);
-    h.undo(); h.commit(r); check(!h.redo());
+    h.undo(); h.commit(r); check(h.canRedo()); check(h.redo() && h.value()==edited);
+    h.undo(); auto alternate=r; alternate.endTick+=1; h.commit(alternate); check(!h.canRedo());
     check(levelFingerprint("abc")!=levelFingerprint("abd"));
     auto invalidProbe=r;invalidProbe.probes[0].x1=std::numeric_limits<float>::infinity();rejects([&]{encode(invalidProbe);});
     auto cut=eraseRange(r,1,3);check(cut.inputs.size()==3);check(cut.inputs[1]==r.inputs[4]);
