@@ -40,11 +40,7 @@ struct Session {
         if (!p || !p->m_level) return;
         if (!protectedAttempt) {originalTest=p->m_isTestMode;progress=std::make_unique<ProgressSnapshot>(p->m_level);}
         protectedAttempt=true; p->m_isTestMode=true;
-        if(!p->getChildByID("shrub-protected")) {
-            auto label=CCLabelBMFont::create("Protected attempt","chatFont.fnt");
-            label->setID("shrub-protected");label->setScale(.45f);label->setPosition({80,42});
-            label->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));p->addChild(label,100);
-        }
+
     }
     void stop() { closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
@@ -133,27 +129,80 @@ void controlStop() {
 #include "gdr.hpp"
 namespace shrub {
 class Manager : public Popup {
-    CCLabelBMFont* status=nullptr;
     std::vector<std::filesystem::path> files;
     size_t selected=0;
     TextInput* filename=nullptr;
-    void refresh() {
-        auto const& s=session;
-        std::string mode=s.mode==Mode::Record?"Recording":s.mode==Mode::Play?"Playback":"Idle";
-        status->setString(fmt::format("{} | {} inputs | {}x{}\nTiming misses: {} | Position mismatches: {}\nLevel {} | {}\n{}",mode,s.replay.inputs.size(),s.speed,s.stepping?" | Step":"",s.lateInputs,s.positionMismatches,s.replay.level,
-            s.protectedAttempt?"Protected attempt":"Unassisted",
-            s.error.empty()?(files.empty()?"No saved macros":files[selected].filename().string()):s.error).c_str());
+    enum class Page {Home, Library, File, Tools};
+    Page page=Page::Home;
+    CCNode* content=nullptr;
+    void label(std::string const& text,float y,float scale=.55f) {
+        auto node=CCLabelBMFont::create(text.c_str(),"chatFont.fnt");node->setScale(scale);
+        node->limitLabelWidth(310,scale,.25f);node->setPosition({180,y});content->addChild(node);
     }
-    void button(char const* text,float x,float y,SEL_MenuHandler action) {
-        auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create(text),this,action);
-        item->setScale(.65f); item->setPosition({x,y}); m_buttonMenu->addChild(item);
+    void button(char const* text,float x,float y,SEL_MenuHandler action,float width=140,bool primary=false) {
+        auto background=NineSlice::create("square02_001.png");
+        background->setContentSize({width,32});background->setColor(primary?ccColor3B{51,119,140}:ccColor3B{58,65,79});
+        auto caption=CCLabelBMFont::create(text,"bigFont.fnt");caption->setScale(.4f);
+        caption->limitLabelWidth(width-14,.4f,.25f);caption->setPosition({width/2,16});background->addChild(caption);
+        auto item=CCMenuItemSpriteExtra::create(background,this,action);item->setPosition({x,y});m_buttonMenu->addChild(item);
+    }
+    void refresh() {
+        if(!content)return;
+        content->removeAllChildren();m_buttonMenu->removeAllChildren();filename=nullptr;
+        auto const& state=session;
+        if(page==Page::Home){
+            setTitle("MacroShrub","bigFont.fnt",.65f);
+            label(state.mode==Mode::Record?"Recording - pause here to save and stop":state.mode==Mode::Play?"Playing your macro":"Record a run, then play it back",190);
+            if(state.mode==Mode::Idle && !state.stepping && state.speed==1.f){
+                button("Record",100,145,menu_selector(Manager::record),140,true);
+                button("Play",260,145,menu_selector(Manager::play));
+            }else button(state.mode==Mode::Record?"Save & stop":"Stop assistance",180,145,menu_selector(Manager::stop),270,true);
+            button("Saved macros",180,100,menu_selector(Manager::library),300);
+            button("Tools",180,55,menu_selector(Manager::tools),140);
+            label(state.protectedAttempt?"Progress protection is active":"Start recording from the beginning of this level",22,.42f);
+        }else if(page==Page::Library){
+            setTitle("Saved macros","bigFont.fnt",.65f);
+            filename=TextInput::create(225,"Search saved macros","chatFont.fnt");filename->setPosition({145,190});content->addChild(filename);
+            button("Find",295,190,menu_selector(Manager::search),65);
+            label(files.empty()?"No saved macros yet":files[selected].stem().string(),145,.65f);
+            label(files.empty()?"Record a run, then choose Save & stop":fmt::format("{} of {}",selected+1,files.size()),123,.45f);
+            if(!files.empty()){
+                button("<",40,145,menu_selector(Manager::previous),30);button(">",320,145,menu_selector(Manager::next),30);
+                button("Load",100,85,menu_selector(Manager::loadMacro),140,true);
+                button("Manage",260,85,menu_selector(Manager::manage));
+            }
+            button("Back",100,35,menu_selector(Manager::home));button("Import",260,35,menu_selector(Manager::importMacro));
+        }else if(page==Page::File){
+            setTitle("Manage saved macro","bigFont.fnt",.6f);
+            label(files.empty()?"No macro selected":files[selected].stem().string(),192);
+            filename=TextInput::create(290,"New name","chatFont.fnt");filename->setPosition({180,153});content->addChild(filename);
+            button("Rename",100,108,menu_selector(Manager::renameMacro));button("Duplicate",260,108,menu_selector(Manager::duplicateMacro));
+            button("Move to trash",180,67,menu_selector(Manager::deleteMacro),230);
+            button("Back",180,25,menu_selector(Manager::library));
+        }else{
+            setTitle("Tools","bigFont.fnt",.65f);
+            label(state.pendingSteps?"One frame queued - close menus and resume":fmt::format("{} inputs  /  speed {}x",state.replay.inputs.size(),state.speed),198);
+            button("Edit inputs",100,163,menu_selector(Manager::edit));button("Speed",260,163,menu_selector(Manager::speed));
+            button(state.stepping?"Disable stepping":"Enable stepping",100,121,menu_selector(Manager::stepping));
+            button("Step once",260,121,menu_selector(Manager::advance));
+            button("Save a copy",100,79,menu_selector(Manager::saveMacro));button("Export",260,79,menu_selector(Manager::exportMacro));
+            button("Back",100,35,menu_selector(Manager::home));button("Diagnostics",260,35,menu_selector(Manager::diagnostics));
+        }
+    }
+    void home(CCObject*) {page=Page::Home;refresh();}
+    void library(CCObject*) {attempt([&]{scan();page=Page::Library;});}
+    void manage(CCObject*) {page=Page::File;refresh();}
+    void tools(CCObject*) {page=Page::Tools;refresh();}
+    void advance(CCObject*) {auto& s=session;s.stepping=true;s.pendingSteps=1;s.protect(PlayLayer::get());refresh();}
+    void diagnostics(CCObject*) {
+        alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}",session.lateInputs,session.positionMismatches,session.error.empty()?"No reported errors":session.error));
     }
     template<class F> void attempt(F f) { try {f();refresh();} catch(std::exception const& e){alert(e.what());} }
     void record(CCObject*) {attempt([]{controlRecord();});}
     void play(CCObject*) {attempt([]{controlPlay();});}
     void stop(CCObject*) {attempt([]{controlStop();});}
     void saveMacro(CCObject*) { attempt([&]{save();scan();}); }
-    void loadMacro(CCObject*) { attempt([&]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before loading a different macro");if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);}); }
+    void loadMacro(CCObject*) { attempt([&]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before loading a different macro");if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);page=Page::Home;}); }
     void speed(CCObject*) { auto& s=session;s.speed=s.speed==1.f?.5f:s.speed==.5f?.25f:1.f;if(s.speed!=1.f)s.protect(PlayLayer::get());refresh(); }
     void stepping(CCObject*) { auto& s=session;s.stepping=!s.stepping;s.pendingSteps=0;if(s.stepping)s.protect(PlayLayer::get());refresh(); }
     void edit(CCObject*) { if(session.mode!=Mode::Idle) {alert("Stop recording or playback before editing");return;} if(auto p=Editor::create()) p->show(); }
@@ -164,12 +213,12 @@ class Manager : public Popup {
             throw std::runtime_error("Use 1-80 letters, numbers, spaces, underscores or hyphens");
         auto path=directory()/(name+".shrub");if(std::filesystem::exists(path))throw std::runtime_error("That name already exists");return path;
     }
-    void renameMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::rename(source,dest);scan();});}
-    void duplicateMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::copy_file(source,dest);scan();});}
+    void renameMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::rename(source,dest);scan();page=Page::Library;});}
+    void duplicateMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::copy_file(source,dest);scan();page=Page::Library;});}
     void deleteMacro(CCObject*) {attempt([&]{
         auto source=selectedFile();auto trash=directory()/"Trash";std::filesystem::create_directories(trash);
         auto dest=trash/source.filename();if(std::filesystem::exists(dest))dest+=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
-        std::filesystem::rename(source,dest);scan();
+        std::filesystem::rename(source,dest);scan();page=Page::Library;
     });}
     void search(CCObject*) {attempt([&]{scan();auto query=filename->getString();std::erase_if(files,[&](auto const&p){return p.stem().string().find(query)==std::string::npos;});});}
     void importMacro(CCObject*) {
@@ -211,31 +260,14 @@ class Manager : public Popup {
 public:
     static Manager* create() {
         auto p=new Manager;
-        if(p->init(360,310)) {p->autorelease();p->setup();return p;}
+        if(p->init(360,250)) {p->autorelease();p->setup();return p;}
         delete p;return nullptr;
     }
     void setup() {
-        setTitle("MacroShrub - Development");
-        auto win=CCDirector::sharedDirector()->getWinSize();m_mainLayer->setScale(std::min({1.f,(win.width-20.f)/360.f,(win.height-20.f)/310.f}));
-        filename=TextInput::create(290,"Macro name / search");filename->setPosition({180,250});m_mainLayer->addChild(filename);
-        button("Rename",48,220,menu_selector(Manager::renameMacro));
-        button("Copy",140,220,menu_selector(Manager::duplicateMacro));
-        button("Trash",225,220,menu_selector(Manager::deleteMacro));
-        button("Search",310,220,menu_selector(Manager::search));
-        status=CCLabelBMFont::create("","chatFont.fnt");status->setScale(.65f);
-        status->setPosition({180,153});m_mainLayer->addChild(status);
-        button("Record",65,96,menu_selector(Manager::record));
-        button("Play",180,96,menu_selector(Manager::play));
-        button("Stop",295,96,menu_selector(Manager::stop));
-        button("Save copy",95,58,menu_selector(Manager::saveMacro));
-        button("Load",250,58,menu_selector(Manager::loadMacro));
-        button("Editor",180,25,menu_selector(Manager::edit));
-        button("Speed",45,195,menu_selector(Manager::speed));
-        button("Import",135,195,menu_selector(Manager::importMacro));
-        button("Export",225,195,menu_selector(Manager::exportMacro));
-        button("Step",315,195,menu_selector(Manager::stepping));
-        button("<",35,25,menu_selector(Manager::previous));
-        button(">",325,25,menu_selector(Manager::next));
+        m_bgSprite->setColor({27,33,45});
+        m_closeBtn->setScale(.55f);
+        auto win=CCDirector::sharedDirector()->getWinSize();m_mainLayer->setScale(std::min({1.f,(win.width-20.f)/360.f,(win.height-20.f)/250.f}));
+        content=CCNode::create();m_mainLayer->addChild(content);
         attempt([&]{scan();});
     }
 };
@@ -244,8 +276,10 @@ class $modify(ShrubPause,PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
         auto menu=CCMenu::create();menu->setPosition({0,0});
-        auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create("Macros"),this,menu_selector(ShrubPause::open));
-        item->setScale(.6f);item->setPosition({55,25});menu->addChild(item);addChild(menu);
+        auto background=NineSlice::create("square02_001.png");background->setContentSize({80,28});background->setColor({42,52,68});
+        auto label=CCLabelBMFont::create("Macros","bigFont.fnt");label->setScale(.35f);label->setPosition({40,14});background->addChild(label);
+        auto item=CCMenuItemSpriteExtra::create(background,this,menu_selector(ShrubPause::open));
+        item->setPosition({55,25});menu->addChild(item);addChild(menu);
     }
     void open(CCObject*) { if(auto popup=shrub::Manager::create()) popup->show(); }
 };
@@ -312,19 +346,7 @@ class $modify(ShrubPlay,PlayLayer) {
     bool init(GJGameLevel* level,bool noObjects) {
         shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
         if(!PlayLayer::init(level,noObjects))return false;
-        auto menu=CCMenu::create();menu->setPosition({0,0});menu->setID("shrub-controls");
-        auto item=CCMenuItemSpriteExtra::create(ButtonSprite::create("Step"),this,menu_selector(ShrubPlay::step));
-        item->setScale(.45f);item->setPosition({30,20});menu->addChild(item);
-        menu->setVisible(!Mod::get()->getSettingValue<bool>("hide-indicators"));
-        menu->setScale(static_cast<float>(Mod::get()->getSettingValue<double>("panel-scale")));
-        menu->setOpacity(static_cast<GLubyte>(Mod::get()->getSettingValue<int64_t>("panel-opacity")));
-        auto win=CCDirector::sharedDirector()->getWinSize();
-        menu->setPosition({std::min(float(Mod::get()->getSettingValue<int64_t>("panel-x")),win.width-65.f),std::min(float(Mod::get()->getSettingValue<int64_t>("panel-y")),win.height-55.f)});
-        addChild(menu,100);
         return true;
-    }
-    void step(CCObject*) {
-        auto& s=shrub::session;s.stepping=true;s.pendingSteps=1;s.protect(this);
     }
     void loadFromCheckpoint(CheckpointObject* checkpoint) {
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const&e){shrub::session.error=e.what();shrub::session.stop();}
@@ -445,9 +467,7 @@ $on_mod(Loaded) {
         auto& s=shrub::session;
         if(enabled && (s.mode!=shrub::Mode::Idle || s.stepping || s.speed!=1.f))s.protect(PlayLayer::get());
     });
-    listenForSettingChanges<bool>("hide-indicators",[](bool hidden){
-        if(auto p=PlayLayer::get()){if(auto panel=p->getChildByID("shrub-controls"))panel->setVisible(!hidden);if(auto label=p->getChildByID("shrub-protected"))label->setVisible(!hidden);}
-    });
+
 }
 
 #if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)

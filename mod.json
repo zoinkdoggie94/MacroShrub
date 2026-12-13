@@ -8,7 +8,7 @@
   },
   "id": "zoinkdoggie94.macroshrub",
   "name": "MacroShrub",
-  "version": "v0.1.0-alpha.1",
+  "version": "v0.1.0-alpha.2",
   "developer": "zoinkdoggie94",
   "description": "Standalone replay tools",
   "settings": {
@@ -21,39 +21,6 @@
       "type": "bool",
       "name": "Safe Mode",
       "default": false
-    },
-    "hide-indicators": {
-      "type": "bool",
-      "name": "Hide status indicators",
-      "default": false
-    },
-    "panel-scale": {
-      "type": "float",
-      "name": "Control scale",
-      "default": 1.0,
-      "min": 0.75,
-      "max": 2.0
-    },
-    "panel-opacity": {
-      "type": "int",
-      "name": "Control opacity",
-      "default": 220,
-      "min": 40,
-      "max": 255
-    },
-    "panel-x": {
-      "type": "int",
-      "name": "Control horizontal offset",
-      "default": 0,
-      "min": 0,
-      "max": 400
-    },
-    "panel-y": {
-      "type": "int",
-      "name": "Control vertical offset",
-      "default": 0,
-      "min": 0,
-      "max": 240
     },
     "hitboxes": {
       "type": "bool",
