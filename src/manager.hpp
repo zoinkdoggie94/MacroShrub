@@ -252,7 +252,8 @@ class Manager : public ActionPopup {
         btn("Restore Trash",309,97,186,[this]{restoreTrash();});
         btn("Export current macro",113,61,186,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
         btn("Showcase / trace",309,61,186,[this]{page=Page::Showcase;refresh();});
-        label("Keyboard shortcuts are in Geode's MacroShrub settings.",210,34,.42f);
+        action(m_buttonMenu,stopOnDesync?"Stop on desync: on":"Stop on desync: off",113,33,186,[this]{Mod::get()->setSettingValue<bool>("stop-on-desync",!stopOnDesync);refresh();},stopOnDesync,true,22);
+        action(m_buttonMenu,"Compatibility",309,33,186,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback. Other timing-changing mods may also conflict.":"Standalone CBF is not loaded. MacroShrub uses fixed physics ticks; other timing-changing mods may conflict.");},false,true,22);
     }
 public:
     static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}return p;}delete p;return nullptr;}

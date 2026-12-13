@@ -18,13 +18,13 @@ protected:
     void clearActions(){m_buttonMenu->removeAllChildren();actions.clear();}
     CCMenuItemSpriteExtra* action(CCMenu* parent,std::string const& title,float x,float y,float width,std::function<void()> fn,bool active=false,bool enabled=true,float height=26) {
         auto bg=NineSlice::create("rounded.png"_spr);bg->setContentSize({width,height});
-        bg->setColor(active?ccColor3B{45,115,133}:ccColor3B{48,56,70});
+        bg->setColor(!enabled?ccColor3B{32,39,48}:active?ccColor3B{31,111,121}:ccColor3B{43,53,66});
         textAt(bg,title,width/2,height/2,.62f,width-12,enabled?ccColor3B{239,244,250}:ccColor3B{118,128,143});
         auto item=CCMenuItemSpriteExtra::create(bg,this,menu_selector(ActionPopup::dispatch));
         item->setPosition({x,y});item->setTag(int(actions.size()));item->setEnabled(enabled);parent->addChild(item);actions.push_back(std::move(fn));return item;
     }
     void fit(float width,float height) {
-        m_bgSprite->setColor({25,30,40});m_closeBtn->setScale(.55f);
+        m_bgSprite->setColor({20,26,35});m_closeBtn->setScale(.55f);
         auto size=CCDirector::sharedDirector()->getWinSize();
         m_mainLayer->setScale(std::min({1.f,(size.width-18)/width,(size.height-18)/height}));
     }

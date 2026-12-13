@@ -56,7 +56,7 @@ struct Session {
         closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
-bool hitboxes=false;
+bool hitboxes=false,stopOnDesync=false;
 std::string endBehavior="Release";
 void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",message,"OK")->show(); }
 // Never overwrite a saved macro. Each save receives a fresh unique filename.
@@ -211,6 +211,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             }
         }
         if(s.mode==shrub::Mode::Play) {
+            if(shrub::stopOnDesync && s.positionMismatches){s.error=s.firstMismatch;s.stop();return;}
             if(!m_player1 || m_player1->m_isDead)return;
             s.injecting=true;
             while(s.cursor<s.replay.inputs.size() && s.replay.inputs[s.cursor].tick<=s.frame) {
@@ -227,6 +228,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 else if(shrub::endBehavior=="Release"){s.mode=shrub::Mode::Idle;}
             }
             s.injecting=false;
+            if(shrub::stopOnDesync && s.lateInputs){s.error=s.firstMismatch;s.stop();}
         }
     }
 };
@@ -346,6 +348,8 @@ $on_mod(Loaded) {
     }catch(std::exception const&e){log::warn("MacroShrub recovery directory: {}",e.what());}
     shrub::endBehavior=Mod::get()->getSettingValue<std::string>("end-behavior");
     listenForSettingChanges<std::string>("end-behavior",[](std::string const& value){shrub::endBehavior=value;});
+    shrub::stopOnDesync=Mod::get()->getSettingValue<bool>("stop-on-desync");
+    listenForSettingChanges<bool>("stop-on-desync",[](bool enabled){shrub::stopOnDesync=enabled;});
     shrub::hitboxes=Mod::get()->getSettingValue<bool>("hitboxes");
     listenForSettingChanges<bool>("hitboxes",[](bool enabled){
         shrub::hitboxes=enabled;
