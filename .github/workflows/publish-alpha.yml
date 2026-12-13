@@ -1,9 +1,13 @@
 name: Publish validated alpha artifact
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/publish-alpha.yml
+    inputs:
+      run_id:
+        description: Successful Build and validate run
+        required: true
+      tag:
+        description: Exact alpha version from the built mod.json
+        required: true
 permissions:
   contents: write
   actions: read
@@ -16,31 +20,33 @@ jobs:
         with:
           name: MacroShrub-development
           path: release
-          run-id: 49056449210
+          run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
-      - name: Verify exact previously successful build
+      - name: Verify successful build and package
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
         run: |
-          gh api repos/zoinkdoggie94/MacroShrub/actions/runs/49056449210 > run.json
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/zoinkdoggie94/MacroShrub/actions/runs/$RUN_ID" > run.json
           python - <<'PY'
-          import json,hashlib,pathlib
+          import json,hashlib,pathlib,os,re,zipfile
           run=json.load(open('run.json'))
-          assert run['conclusion']=='success'
-          assert run['head_sha']=='bf25a68df013c51e667fdd0bafc3e5c7d8775e5e'
+          assert run['conclusion']=='success' and run['head_branch']=='main'
+          assert run['path']=='.github/workflows/build.yml'
+          assert re.fullmatch(r'v\d+\.\d+\.\d+-alpha\.\d+',os.environ['TAG'])
           p=pathlib.Path('release/zoinkdoggie94.macroshrub.geode')
+          with zipfile.ZipFile(p) as z:
+              assert json.loads(z.read('mod.json'))['version']==os.environ['TAG']
           digest=hashlib.sha256(p.read_bytes()).hexdigest()
-          assert digest=='930d3331aa10612f1472a9fa257a0567f893d18c9a5582619b31198b2877858c'
           pathlib.Path('release/SHA256SUMS.txt').write_text(digest+'  '+p.name+'\n')
           PY
           python tools/validate_package.py release/zoinkdoggie94.macroshrub.geode
-      - name: Publish alpha with limitations
+      - name: Publish UI update
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
-          if gh release view v0.1.0-alpha.1 --repo zoinkdoggie94/MacroShrub >/dev/null 2>&1; then
-            gh release upload v0.1.0-alpha.1 release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --clobber
-            gh release edit v0.1.0-alpha.1 --repo zoinkdoggie94/MacroShrub --draft=false --prerelease --notes-file docs/RELEASE_ALPHA.md
-          else
-            gh release create v0.1.0-alpha.1 release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --target bf25a68df013c51e667fdd0bafc3e5c7d8775e5e --title 'MacroShrub 0.1.0-alpha.1' --notes-file docs/RELEASE_ALPHA.md --prerelease
-          fi
+          SOURCE_SHA=$(python -c 'import json; print(json.load(open("run.json"))["head_sha"])')
+          gh release create "$TAG" release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --target "$SOURCE_SHA" --title "MacroShrub $TAG — UI cleanup" --notes-file docs/RELEASE_UI.md --prerelease
