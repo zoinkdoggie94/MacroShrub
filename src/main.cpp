@@ -123,11 +123,14 @@ void controlPlay() {
             if(!cbf->getSettingValue<bool>("soft-toggle"))
                 throw std::runtime_error("Disable CBF input processing before playback; this engine uses fixed physics steps");
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
-        session.closeJournal();session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
+        session.closeJournal();session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
+        session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
 }
 void controlBranch(std::string name) {
     auto p=PlayLayer::get();
     if(!p || session.mode!=Mode::Play)throw std::runtime_error("Pause an active playback at the point you want to branch");
+    if(capture.active())throw std::runtime_error("Finish the video before branching");
+    if(session.endApplied)throw std::runtime_error("Branch before the recorded inputs finish");
     if(session.lateInputs || session.positionMismatches)throw std::runtime_error("Cannot branch a desynchronized playback");
     auto tick=uint64_t(p->m_gameState.m_currentProgress);
     if(tick!=session.frame)throw std::runtime_error("Playback clock is not aligned");
@@ -168,7 +171,10 @@ class $modify(ShrubPause,PauseLayer) {
 class $modify(ShrubGame,GJBaseGameLayer) {
     void update(float dt) {
         auto& s=shrub::session;
-        if(shrub::capture.starting() && static_cast<GJBaseGameLayer*>(PlayLayer::get())==this)return;
+        if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==this){
+            if(shrub::capture.starting())return;
+            if(shrub::capture.failed() && s.mode==shrub::Mode::Play){s.error=shrub::capture.message();s.stop();shrub::capture.acknowledgeFailure();}
+        }
         if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && (s.stepping || s.speed!=1.f)) {
             if(!s.protectedAttempt) s.protect(PlayLayer::get());
             if(s.stepping) {if(!s.pendingSteps)return;--s.pendingSteps;dt=1.f/240.f;}
@@ -289,8 +295,8 @@ class $modify(ShrubPlay,PlayLayer) {
             try {shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
-        if(Mod::get()->getSettingValue<bool>("safe-mode") ||
-            ((s.mode!=shrub::Mode::Idle || shrub::hitboxes || s.stepping || s.speed!=1.f) && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
+        if(s.mode==shrub::Mode::Play || shrub::showForecast || s.stepping || s.speed!=1.f || Mod::get()->getSettingValue<bool>("safe-mode") ||
+            ((s.mode==shrub::Mode::Record || shrub::hitboxes) && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
         s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}

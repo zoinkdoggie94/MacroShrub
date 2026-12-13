@@ -13,7 +13,8 @@ class Manager : public ActionPopup {
     bool advanced=false;
     std::string lastVideoStatus;
     bool lastVideoReady=false;
-    void pollCapture(float){if(page==Page::Capture && (lastVideoStatus!=capture.message() || lastVideoReady!=capture.ready()))refresh();}
+    bool lastVideoActive=false;
+    void pollCapture(float){if(page==Page::Capture && (lastVideoStatus!=capture.message() || lastVideoReady!=capture.ready() || lastVideoActive!=capture.active()))refresh();}
     Page page=Page::Recorder;
     std::vector<LibraryEntry> entries;
     std::vector<size_t> visible;
@@ -163,7 +164,7 @@ class Manager : public ActionPopup {
         btn("Showcase",290,234,86,[this]{rememberLibrary();page=Page::Capture;notice.clear();refresh();},page==Page::Showcase||page==Page::Capture);
         btn("Settings",371,234,70,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
         if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Showcase)showcase();else if(page==Page::Capture)videoPage();else settings();
-        label(notice.empty()?(session.protectedAttempt?"Protected attempt - legitimate progress is disabled":"No gameplay overlay - controls stay in this menu"):notice,210,15,.43f,386);
+        label(notice.empty()?(session.protectedAttempt?"Safe mode: progress is not saved":"Record or play macros from the pause menu"):notice,210,15,.43f,386);
     }
     void recorder() {
         auto panel=CCLayerColor::create({30,41,54,255},392,64);panel->setPosition({14,151});content->addChild(panel);
@@ -195,7 +196,7 @@ class Manager : public ActionPopup {
         if(session.stepping)btn("Queue one frame",210,34,168,[this]{session.pendingSteps=1;notice="One frame queued. Resume the level to advance.";refresh();});
         else if(session.mode==Mode::Play)btn("Branch recording here",210,34,198,[this]{
             NameDialog::show("Name branched take",session.name.substr(0,65)+" branch",[self=Ref(this)](std::string name){controlBranch(name);self->notice="Branched take. Resume to record new inputs.";self->refresh();});
-        },true);
+        },true,!capture.active()&&!session.endApplied);
         else label("New recordings start at the beginning; earlier takes are kept.",210,35,.42f);
     }
     void library() {
@@ -238,15 +239,15 @@ class Manager : public ActionPopup {
         auto panel=CCLayerColor::create({29,39,52,255},392,111);panel->setPosition({14,102});content->addChild(panel);
         label("Gameplay video",210,201,.78f);
         label(capture.native?"MP4 | game audio | system capture":"AVI | 30 FPS | silent capture",210,178,.52f);
-        auto videoStatus=capture.message();lastVideoStatus=videoStatus;lastVideoReady=capture.ready();label(videoStatus.empty()?"Choose a macro and record a video.":videoStatus,210,151,.47f,380);
-        btn(capture.active()?"Finish video":"Record video",210,116,220,[this]{
+        auto videoStatus=capture.message();lastVideoStatus=videoStatus;lastVideoReady=capture.ready();lastVideoActive=capture.active();label(videoStatus.empty()?"Choose a macro and record a video.":videoStatus,210,151,.47f,380);
+        btn(capture.saving()?"Saving video...":capture.active()?"Finish video":"Record video",210,116,220,[this]{
             if(capture.active()){capture.finish();refresh();return;}
             if(session.mode!=Mode::Idle)throw std::runtime_error("Stop current recording or playback first");
             auto folder=directory()/"Videos";std::filesystem::create_directories(folder);
             auto name=precision::macroName(session.name.empty()?"Gameplay":session.name);auto ext=capture.extension();auto path=folder/(name+ext);
             for(unsigned n=2;std::filesystem::exists(path)||std::filesystem::exists(path.string()+".partial")||std::filesystem::exists(path.string()+".capture.mov");++n)path=folder/(name.substr(0,64)+" ("+std::to_string(n)+")"+ext);
             controlPlay();try{capture.start(path);}catch(...){controlStop();throw;}notice=capture.native?"Allow recording, then close the menu and resume.":"Capture ready. Resume the level.";refresh();
-        },true,capture.active()||(session.mode==Mode::Idle&&!session.replay.inputs.empty()));
+        },true,!capture.saving()&&(capture.active()||(session.mode==Mode::Idle&&!session.replay.inputs.empty())));
         btn(showForecast?"Live preview: on":"Live preview: off",210,80,220, [this]{Mod::get()->setSettingValue<bool>("live-forecast",!showForecast);refresh();},showForecast);
         label("Motion forecast is approximate; no collision simulation.",210,56,.4f);
         btn("Recorded path",109,30,178,[this]{page=Page::Showcase;refresh();});

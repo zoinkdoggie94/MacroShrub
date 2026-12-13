@@ -30,6 +30,7 @@ void stopNative(){
                 [exportSession exportAsynchronouslyWithCompletionHandler:^{
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if(exportSession.status!=AVAssetExportSessionStatusCompleted){
+                            [[NSFileManager defaultManager] removeItemAtURL:output error:nullptr];
                             fail(exportSession.error.localizedDescription ?: @"MP4 export failed; original MOV retained");return;
                         }
                         AVURLAsset* result=[AVURLAsset URLAssetWithURL:output options:nil];

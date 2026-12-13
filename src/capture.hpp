@@ -31,6 +31,22 @@ struct Capture {
         return status;
 #endif
     }
+    bool failureAcknowledged=false;
+    bool failed()const{
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+        return !failureAcknowledged && shrub_native_state()==5;
+#else
+        return false;
+#endif
+    }
+    void acknowledgeFailure(){failureAcknowledged=true;}
+    bool saving()const{
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+        return shrub_native_state()==3;
+#else
+        return false;
+#endif
+    }
     bool starting()const{
 #ifdef MACROSHRUB_NATIVE_CAPTURE
         return shrub_native_state()==1;
@@ -56,6 +72,7 @@ struct Capture {
     }
     void start(std::filesystem::path destination){
         if(active())throw std::runtime_error("Finish the current capture first");
+        failureAcknowledged=false;
 #ifdef MACROSHRUB_NATIVE_CAPTURE
         if(!shrub_native_start(destination.string().c_str()))throw std::runtime_error(shrub_native_status());
         path=std::move(destination);return;
