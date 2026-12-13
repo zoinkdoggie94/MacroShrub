@@ -1,5 +1,8 @@
 name: Publish validated alpha artifact
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-alpha.yml]
   workflow_dispatch:
     inputs:
       run_id:
@@ -20,13 +23,13 @@ jobs:
         with:
           name: MacroShrub-development
           path: release
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ inputs.run_id || '49179532327' }}
           github-token: ${{ github.token }}
       - name: Verify successful build and package
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id }}
-          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id || '49179532327' }}
+          TAG: ${{ inputs.tag || 'v0.1.0-alpha.8' }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/zoinkdoggie94/MacroShrub/actions/runs/$RUN_ID" > run.json
@@ -43,10 +46,14 @@ jobs:
           pathlib.Path('release/SHA256SUMS.txt').write_text(digest+'  '+p.name+'\n')
           PY
           python tools/validate_package.py release/zoinkdoggie94.macroshrub.geode
-      - name: Publish UI update
+      - name: Publish validated prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || 'v0.1.0-alpha.8' }}
         run: |
           SOURCE_SHA=$(python -c 'import json; print(json.load(open("run.json"))["head_sha"])')
-          gh release create "$TAG" release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --target "$SOURCE_SHA" --title "MacroShrub $TAG — UI cleanup" --notes-file docs/RELEASE_UI.md --prerelease
+          if gh release view "$TAG" --repo zoinkdoggie94/MacroShrub >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting assets."
+            exit 0
+          fi
+          gh release create "$TAG" release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo zoinkdoggie94/MacroShrub --target "$SOURCE_SHA" --title "MacroShrub $TAG — reliability and usability" --notes-file docs/RELEASE_UI.md --prerelease
