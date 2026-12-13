@@ -18,6 +18,8 @@
 
 using namespace geode::prelude;
 #include "progress.hpp"
+#include "capture.hpp"
+#include "forecast.hpp"
 namespace shrub {
 enum class Mode { Idle, Record, Play };
 struct Session {
@@ -56,7 +58,7 @@ struct Session {
         closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
-bool hitboxes=false,stopOnDesync=false;
+bool hitboxes=false,stopOnDesync=false,showForecast=false;
 std::string endBehavior="Release";
 void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",message,"OK")->show(); }
 // Never overwrite a saved macro. Each save receives a fresh unique filename.
@@ -137,6 +139,7 @@ void controlBranch(std::string name) {
     try{startJournal();}catch(...){session.stop();throw;}
 }
 void controlStop() {
+        capture.finish();
         bool releaseInputs=session.mode==Mode::Play || session.stepping || session.speed!=1.f;
         if(session.mode==Mode::Record) save();
         session.stop(); if(auto p=PlayLayer::get();p && releaseInputs) {
@@ -171,6 +174,14 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             else dt*=s.speed;
         }
         GJBaseGameLayer::update(dt);
+        if(auto p=PlayLayer::get();p && static_cast<GJBaseGameLayer*>(p)==this){
+            if(shrub::showForecast && !s.protectedAttempt)s.protect(p);
+            shrub::forecast.update(p,shrub::showForecast && !shrub::capture.active());
+            if(shrub::capture.active()){
+                shrub::capture.update(p,uint64_t(p->m_gameState.m_currentProgress));
+                if(s.mode!=shrub::Mode::Play)shrub::capture.finish();
+            }
+        }
     }
     void handleButton(bool down,int button,bool player1) {
         auto& s=shrub::session;
@@ -235,6 +246,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
 class $modify(ShrubPlay,PlayLayer) {
     bool shouldDrawDebugHitboxes() {return shrub::hitboxes || PlayLayer::shouldDrawDebugHitboxes();}
     bool init(GJGameLevel* level,bool noObjects) {
+        shrub::capture.finish();shrub::forecast.clear();
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const& e){shrub::session.error=e.what();}
         shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
         if(!PlayLayer::init(level,noObjects))return false;
@@ -264,6 +276,7 @@ class $modify(ShrubPlay,PlayLayer) {
         if(s.protectedAttempt)m_isTestMode=true;
     }
     void resetLevel() {
+        shrub::capture.finish();shrub::forecast.clear();
         auto& s=shrub::session;
         s.restoreProgress();
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
@@ -288,12 +301,14 @@ class $modify(ShrubPlay,PlayLayer) {
         PlayLayer::destroyPlayer(player,object);s.restoreProgress();
     }
     void levelComplete() {
+        shrub::capture.finish();
         auto& s=shrub::session;
         if(s.protectedAttempt) m_isTestMode=true;
         PlayLayer::levelComplete();s.restoreProgress();
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
     }
     void onQuit() {
+        shrub::capture.finish();shrub::forecast.clear();
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
         s.restoreProgress();s.stop();PlayLayer::onQuit();s.restoreProgress();s.protectedAttempt=false;s.progress.reset();
@@ -348,6 +363,8 @@ $on_mod(Loaded) {
     }catch(std::exception const&e){log::warn("MacroShrub recovery directory: {}",e.what());}
     shrub::endBehavior=Mod::get()->getSettingValue<std::string>("end-behavior");
     listenForSettingChanges<std::string>("end-behavior",[](std::string const& value){shrub::endBehavior=value;});
+    shrub::showForecast=Mod::get()->getSettingValue<bool>("live-forecast");
+    listenForSettingChanges<bool>("live-forecast",[](bool enabled){shrub::showForecast=enabled;if(auto p=PlayLayer::get()){if(enabled)shrub::session.protect(p);else shrub::forecast.update(p,false);}});
     shrub::stopOnDesync=Mod::get()->getSettingValue<bool>("stop-on-desync");
     listenForSettingChanges<bool>("stop-on-desync",[](bool enabled){shrub::stopOnDesync=enabled;});
     shrub::hitboxes=Mod::get()->getSettingValue<bool>("hitboxes");

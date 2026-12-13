@@ -1,3 +1,9 @@
+# v0.1.0-alpha.6
+
+- Fix drag editor narrowing error on all compilers.
+- Capture actual gameplay frames into a silent, portable 30 FPS AVI file, with bounded storage and automatic finalization.
+- Add optional read-only live movement extrapolation and dedicated showcase controls.
+
 # v0.1.0-alpha.5
 
 - Drag input markers in the editor, retain zoom, and splice a matching take's selected interval with boundary checks and undo.

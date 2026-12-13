@@ -8,7 +8,7 @@
   },
   "id": "zoinkdoggie94.macroshrub",
   "name": "MacroShrub",
-  "version": "v0.1.0-alpha.5",
+  "version": "v0.1.0-alpha.6",
   "developer": "zoinkdoggie94",
   "description": "Standalone replay tools",
   "settings": {
@@ -85,6 +85,11 @@
     "stop-on-desync": {
       "type": "bool",
       "name": "Stop playback on detected desync",
+      "default": false
+    },
+    "live-forecast": {
+      "type": "bool",
+      "name": "Approximate live trajectory preview",
       "default": false
     }
   },

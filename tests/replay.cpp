@@ -3,6 +3,7 @@
 #include "journal.hpp"
 #include "storage.hpp"
 #include "trace.hpp"
+#include "avi.hpp"
 #include <iostream>
 #include <random>
 using namespace precision;
@@ -81,5 +82,10 @@ int main() {
     std::filesystem::resize_file(path,std::filesystem::file_size(path)-8);
     recovered=recoverJournal(path);check(recovered.incompleteTail);check(recovered.replay.inputs.size()==1);
     std::filesystem::remove(path);
+    auto video=std::filesystem::temp_directory_path()/"macroshrub-video-test.avi";
+    std::filesystem::remove(video);std::filesystem::remove(video.string()+".partial");
+    {AviWriter writer(video,3,2,30);std::vector<uint8_t> rgb(18,127);writer.frame(rgb,3,2,3);writer.frame(rgb,3,2,3);writer.finish();}
+    {std::ifstream file(video,std::ios::binary);char magic[12]{};file.read(magic,12);check(std::string(magic,4)=="RIFF"&&std::string(magic+8,4)=="AVI ");}
+    std::filesystem::remove(video);
     std::cout<<"Replay tests passed\n";
 }
