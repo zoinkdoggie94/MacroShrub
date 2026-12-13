@@ -1,6 +1,6 @@
-MacroShrub alpha.6 — gameplay capture
+MacroShrub alpha.7
 
-- Actual PlayLayer image capture to 30 FPS silent AVI. Files are saved in the mod's macros/Videos directory. Raw video is capped at 512 MiB and may require a compatible player.
-- Optional short-horizon movement extrapolation; this does not predict collisions, portals or input changes.
-- Cross-platform drag editor compile fix.
-- Active CBF integration remains deferred. Native MP4/audio encoding and runtime platform validation are not included.
+- On iOS 14+, Showcase records the app and its audio with ReplayKit after system permission. Close the menu and resume after granting access. Capture is real-time and can include the pause interface. MP4 export uses AVFoundation. Audio availability depends on the OS and app; missing audio is reported.
+- Other platforms use the silent AVI recorder.
+- Contextual recorder actions and clearer library labels.
+- Active CBF integration remains deferred.

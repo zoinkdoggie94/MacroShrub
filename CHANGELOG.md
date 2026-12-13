@@ -1,3 +1,9 @@
+# v0.1.0-alpha.7
+
+- Native iOS screen capture with game audio and MP4 export through ReplayKit and AVFoundation; microphone disabled.
+- Simplified recorder: contextual primary action, clearer file and library labels, and fewer inactive buttons.
+- Video status and file export reflect the native recording lifecycle. Other platforms retain the silent AVI fallback.
+
 # v0.1.0-alpha.6
 
 - Fix drag editor narrowing error on all compilers.

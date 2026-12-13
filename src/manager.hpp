@@ -168,11 +168,14 @@ class Manager : public ActionPopup {
         auto status=capture.active()?"VIDEO CAPTURE":session.mode==Mode::Record?"RECORDING":session.mode==Mode::Play?"PLAYBACK":session.dirty?"UNSAVED DRAFT":session.savedPath.empty()?"READY":"SAVED";
         textAt(content,fmt::format("{}  /  {}x  /  {}",status,session.speed,session.stepping?"frame stepping":"normal stepping"),210,161,.48f,376,session.mode==Mode::Record?ccColor3B{244,156,141}:session.mode==Mode::Play?ccColor3B{110,217,225}:ccColor3B{176,192,210});
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
-        btn("New recording",84,128,132,[this]{startRecording();},true,idle);
-        btn("Play",224,128,132,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,idle&&has);
-        btn(session.mode==Mode::Record?"Save & stop":"Stop",354,128,108,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},false,!idle||session.stepping||session.speed!=1.f);
-        btn("Name / Save copy",106,93,176,[this]{namedSave();},false,has && session.mode!=Mode::Play);
-        btn("Browse recordings",306,93,192,[this]{page=Page::Library;scan();refresh();});
+        if(idle){
+            btn("Record new",112,128,184,[this]{startRecording();},true);
+            btn("Play selected",308,128,184,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,has);
+        }else{
+            btn(session.mode==Mode::Record?"Save & stop":"Stop playback",210,128,380,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},true);
+        }
+        btn("Save as...",106,93,176,[this]{namedSave();},false,has && session.mode!=Mode::Play);
+        btn("My macros",306,93,192,[this]{page=Page::Library;scan();refresh();});
         label("Recording speed",77,61,.46f,130);
         for(int i=0;i<3;++i){float v=i==0?.25f:i==1?.5f:1.f;
             btn(fmt::format("{}x",v),167+i*62,61,56,[this,v]{session.speed=v;if(v!=1.f)session.protect(PlayLayer::get());refresh();},session.speed==v);
@@ -212,8 +215,8 @@ class Manager : public ActionPopup {
         label(has?it->name:"Select a recording",332,202,.58f,142);
         label(has?date(it->created):"Then load or play it",332,182,.42f,142);
         if(has && !valid)btn("File error",332,156,136,[this]{alert(chosen().error);});
-        else btn("Load & play",332,156,136,[this]{openSelected(true);},true,valid&&idle);
-        btn("Load into editor",332,125,136,[this]{openSelected(false);if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();},false,valid&&idle);
+        else btn("Play macro",332,156,136,[this]{openSelected(true);},true,valid&&idle);
+        btn("Edit macro",332,125,136,[this]{openSelected(false);if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();},false,valid&&idle);
         btn("Rename",294,94,62,[this]{rename(false);},false,has);
         btn("Copy",368,94,66,[this]{rename(true);},false,valid);
         btn("Export",294,63,62,[this]{exportReplay(precision::readMacro(chosen().path));},false,valid);
@@ -223,27 +226,27 @@ class Manager : public ActionPopup {
     void videoPage(){
         auto panel=CCLayerColor::create({29,39,52,255},392,111);panel->setPosition({14,102});content->addChild(panel);
         label("Gameplay video",210,201,.78f);
-        label("Actual game frames | 30 FPS | silent AVI",210,178,.52f);
-        label(capture.status.empty()?"Load a macro, then start a video capture.":capture.status,210,151,.47f,380);
-        btn(capture.active()?"Finish video":"Start replay + capture",210,116,220,[this]{
+        label(capture.native?"MP4 | game audio | system capture":"AVI | 30 FPS | silent capture",210,178,.52f);
+        auto videoStatus=capture.message();label(videoStatus.empty()?"Choose a macro and record a video.":videoStatus,210,151,.47f,380);
+        btn(capture.active()?"Finish video":"Record video",210,116,220,[this]{
             if(capture.active()){capture.finish();refresh();return;}
             if(session.mode!=Mode::Idle)throw std::runtime_error("Stop current recording or playback first");
             auto folder=directory()/"Videos";std::filesystem::create_directories(folder);
-            auto name=precision::macroName(session.name.empty()?"Gameplay":session.name);auto path=folder/(name+".avi");
-            for(unsigned n=2;std::filesystem::exists(path)||std::filesystem::exists(path.string()+".partial");++n)path=folder/(name.substr(0,64)+" ("+std::to_string(n)+").avi");
-            controlPlay();try{capture.start(path);}catch(...){controlStop();throw;}notice="Capture ready. Resume the level.";refresh();
+            auto name=precision::macroName(session.name.empty()?"Gameplay":session.name);auto ext=capture.extension();auto path=folder/(name+ext);
+            for(unsigned n=2;std::filesystem::exists(path)||std::filesystem::exists(path.string()+".partial")||std::filesystem::exists(path.string()+".capture.mov");++n)path=folder/(name.substr(0,64)+" ("+std::to_string(n)+")"+ext);
+            controlPlay();try{capture.start(path);}catch(...){controlStop();throw;}notice=capture.native?"Allow recording, then close the menu and resume.":"Capture ready. Resume the level.";refresh();
         },true,capture.active()||(session.mode==Mode::Idle&&!session.replay.inputs.empty()));
         btn(showForecast?"Live preview: on":"Live preview: off",210,80,220, [this]{Mod::get()->setSettingValue<bool>("live-forecast",!showForecast);refresh();},showForecast);
         label("Motion forecast is approximate; no collision simulation.",210,56,.4f);
         btn("Recorded path",109,30,178,[this]{page=Page::Showcase;refresh();});
         btn("Export last video",311,30,178,[this]{
-            auto source=capture.path;if(source.empty()||!std::filesystem::exists(source))throw std::runtime_error("No completed video in this session");
-            async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="Gameplay video",.files={"*.avi"}}}}),[source](file::PickResult result){
+            auto source=capture.path;if(!capture.ready()||source.empty()||!std::filesystem::exists(source))throw std::runtime_error("No completed video in this session");
+            async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="Gameplay video",.files={"*"+capture.extension()}}}}),[source](file::PickResult result){
                 if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
-                try{auto dest=std::filesystem::path(result.unwrap()->string());if(dest.extension()!=".avi")dest+=".avi";if(std::filesystem::exists(dest))throw std::runtime_error("Choose a new filename");std::filesystem::copy_file(source,dest);alert("Video exported");}
+                try{auto dest=std::filesystem::path(result.unwrap()->string());if(dest.extension()!=source.extension())dest+=source.extension().string();if(std::filesystem::exists(dest))throw std::runtime_error("Choose a new filename");std::filesystem::copy_file(source,dest);alert("Video exported");}
                 catch(std::exception const&e){alert(e.what());}
             });
-        },false,!capture.active()&&!capture.path.empty()&&std::filesystem::exists(capture.path));
+        },false,capture.ready());
     }
     void showcase() {
         auto const& r=session.replay;

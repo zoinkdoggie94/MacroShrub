@@ -34,7 +34,7 @@ void stopNative(){
                         }
                         AVURLAsset* result=[AVURLAsset URLAssetWithURL:output options:nil];
                         bool hasAudio=[result tracksWithMediaType:AVMediaTypeAudio].count>0;
-                        [[NSFileManager defaultManager] removeItemAtURL:intermediate error:nil];
+                        [[NSFileManager defaultManager] removeItemAtURL:intermediate error:nullptr];
                         state=4;status=hasAudio?"MP4 saved with game audio":"MP4 saved; no audio track was supplied by the system";
                     });
                 }];
