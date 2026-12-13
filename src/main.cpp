@@ -10,6 +10,7 @@
 #include "core/replay.hpp"
 #include "core/journal.hpp"
 #include "core/storage.hpp"
+#include "core/edit.hpp"
 #include <Geode/ui/ScrollLayer.hpp>
 #include <ctime>
 #include <fstream>
@@ -122,6 +123,19 @@ void controlPlay() {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
         session.closeJournal();session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
 }
+void controlBranch(std::string name) {
+    auto p=PlayLayer::get();
+    if(!p || session.mode!=Mode::Play)throw std::runtime_error("Pause an active playback at the point you want to branch");
+    if(session.lateInputs || session.positionMismatches)throw std::runtime_error("Cannot branch a desynchronized playback");
+    auto tick=uint64_t(p->m_gameState.m_currentProgress);
+    if(tick!=session.frame)throw std::runtime_error("Playback clock is not aligned");
+    auto prefix=precision::branchPrefix(session.replay,session.cursor,tick);
+    if(session.dirty && !session.replay.inputs.empty())save();
+    session.protect(p);
+    session.replay=std::move(prefix);session.name=precision::macroName(name);session.recordingName=session.name;session.savedPath.clear();
+    session.dirty=true;session.mode=Mode::Record;session.endApplied=false;session.pausedAtEnd=false;session.stepping=false;session.pendingSteps=0;session.speed=1.f;
+    try{startJournal();}catch(...){session.stop();throw;}
+}
 void controlStop() {
         bool releaseInputs=session.mode==Mode::Play || session.stepping || session.speed!=1.f;
         if(session.mode==Mode::Record) save();
@@ -139,7 +153,8 @@ void controlStop() {
 class $modify(ShrubPause,PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        auto menu=CCMenu::create();menu->setPosition({0,0});
+        if(getChildByID("macroshrub-pause-menu"))return;
+        auto menu=CCMenu::create();menu->setID("macroshrub-pause-menu");menu->setPosition({0,0});
         auto background=NineSlice::create("rounded.png"_spr);background->setContentSize({80,28});background->setColor({42,52,68});
         auto label=CCLabelBMFont::create("Macros","bigFont.fnt");label->setScale(.35f);label->setPosition({40,14});background->addChild(label);
         auto item=CCMenuItemSpriteExtra::create(background,this,menu_selector(ShrubPause::open));
@@ -181,12 +196,12 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         auto frame=m_gameState.m_currentProgress;
         if(frame<s.frame){s.stop();s.error="Simulation clock rewound without checkpoint restoration";return;}
         s.frame=frame;
-        if(m_player1 && m_player2) {
+        if(m_player1) {
             if(s.mode==shrub::Mode::Record && s.frame%60==0 && s.replay.probes.size()<8192 && (s.replay.probes.empty() || s.replay.probes.back().tick!=s.frame)) {
-                auto a=m_player1->getPosition(),b=m_player2->getPosition();s.replay.probes.push_back({s.frame,a.x,a.y,b.x,b.y});
+                auto a=m_player1->getPosition(),b=m_player2?m_player2->getPosition():a;s.replay.probes.push_back({s.frame,a.x,a.y,b.x,b.y});
             }
             if(s.mode==shrub::Mode::Play)while(s.probeCursor<s.replay.probes.size() && s.replay.probes[s.probeCursor].tick<=s.frame) {
-                auto const& sample=s.replay.probes[s.probeCursor++];auto a=m_player1->getPosition(),b=m_player2->getPosition();
+                auto const& sample=s.replay.probes[s.probeCursor++];auto a=m_player1->getPosition(),b=m_player2?m_player2->getPosition():a;
                 bool p1=std::abs(a.x-sample.x1)>.5f || std::abs(a.y-sample.y1)>.5f;
                 bool p2=std::abs(b.x-sample.x2)>.5f || std::abs(b.y-sample.y2)>.5f;
                 if(sample.tick!=s.frame || p1 || p2){
