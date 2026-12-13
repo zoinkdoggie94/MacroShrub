@@ -114,7 +114,7 @@ class Editor : public ActionPopup {
             float x=66+332.f*float(i.tick-windowStart)/windowSize;
             bool inRange=n>=std::min(selected,rangeLast) && n<=std::max(selected,rangeLast);
             auto mark=CCLayerColor::create(inRange?ccColor4B{250,245,211,255}:i.player?ccColor4B{225,165,90,255}:ccColor4B{90,207,232,255},4,i.down?10:5);
-            if(dragMode){mark->setPosition({x-2,220-lane*13-4});content->addChild(mark);}
+            if(dragMode){mark->setPosition({x-2.f,216.f-lane*13.f});content->addChild(mark);}
             else {auto item=action(m_buttonMenu,"",x,220-lane*13,10,[this,n]{select(n);},false,true,12);
             static_cast<NineSlice*>(item->getNormalImage())->setOpacity(0);mark->setPosition({3,i.down?1.f:3.f});item->addChild(mark);}
         }
