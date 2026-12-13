@@ -32,7 +32,10 @@ class Editor : public ActionPopup {
     void commit(precision::Replay r,uint64_t at){history.commit(std::move(r));message="Draft changed - save a copy when ready";refresh(at);}
     void saveCopy(){
         auto value=history.value();if(value.inputs.empty())throw std::runtime_error("There are no inputs to save");
-        NameDialog::show("Save edited macro",session.name.empty()?defaultName():session.name+" edit",[self=Ref(this),value](std::string name){
+        if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before saving edits");
+        NameDialog::show("Save edited macro",session.name.empty()?defaultName():session.name.substr(0,65)+" edit",[self=Ref(this),value](std::string name){
+            if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before saving edits");
+            if(session.dirty && !session.replay.inputs.empty())save();
             auto path=precision::availablePath(directory(),name);precision::writeMacro(path,value);
             session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;
             self->original=value;if(self->onSaved)self->onSaved();self->message="Saved: "+session.name;self->refresh();
@@ -71,7 +74,7 @@ class Editor : public ActionPopup {
         textAt(content,fmt::format("Frames {} - {}{}",windowStart,until,markers>160?" (zoom in for all inputs)":""),232,143,.4f,332);
     }
     void refresh(uint64_t at=UINT64_MAX){
-        if(at==UINT64_MAX)at=frame?number(frame):0;
+        if(at==UINT64_MAX){at=0;if(frame)try{at=number(frame);}catch(std::exception const&){if(!history.value().inputs.empty())at=history.value().inputs[std::min(selected,history.value().inputs.size()-1)].tick;}}
         content->removeAllChildren();clearActions();frame=range=shift=nullptr;
         auto const& r=history.value();if(!r.inputs.empty()){selected=std::min(selected,r.inputs.size()-1);rangeLast=std::min(rangeLast,r.inputs.size()-1);}else selected=rangeLast=0;
         setTitle("Input editor","bigFont.fnt",.5f);

@@ -93,9 +93,10 @@ void load(std::filesystem::path const& path) {
 void controlRecord(std::string name="") {
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
         if(session.mode==Mode::Record) {save();session.stop();return;}
+        if(session.mode==Mode::Play)throw std::runtime_error("Stop playback before recording");
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
             if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("Disable CBF input processing before recording; this engine uses fixed physics steps");
-        if(!session.replay.inputs.empty()) save();
+        if(session.dirty && !session.replay.inputs.empty()) save();
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
         session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
         session.replay.levelName=p->m_level->m_levelName.c_str();
@@ -118,7 +119,7 @@ void controlPlay() {
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
             if(!cbf->getSettingValue<bool>("soft-toggle"))
                 throw std::runtime_error("Disable CBF input processing before playback; this engine uses fixed physics steps");
-        if(session.mode==Mode::Record)save();
+        if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
         session.closeJournal();session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
 }
 void controlStop() {
@@ -165,7 +166,11 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 s.replay.inputs.push_back(input);s.journalClean=false;s.dirty=true;
                 if(s.journal && !s.journal->append(input))s.error="Recovery journal write failed; stop and save";
             }
-            else {s.stop();s.error="Recording capacity reached; inputs preserved in the recovery journal";}
+            else {
+                try{shrub::save();s.error="Recording capacity reached; recording saved";}
+                catch(std::exception const& e){s.error=std::string("Recording capacity reached: ")+e.what();}
+                s.stop();
+            }
         }
         GJBaseGameLayer::handleButton(down,button,player1);
     }
@@ -207,6 +212,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
 class $modify(ShrubPlay,PlayLayer) {
     bool shouldDrawDebugHitboxes() {return shrub::hitboxes || PlayLayer::shouldDrawDebugHitboxes();}
     bool init(GJGameLevel* level,bool noObjects) {
+        if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const& e){shrub::session.error=e.what();}
         shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
         if(!PlayLayer::init(level,noObjects))return false;
         return true;
@@ -330,7 +336,7 @@ $on_mod(Loaded) {
     listenForSettingChanges<bool>("safe-mode",[](bool enabled){if(enabled)shrub::session.protect(PlayLayer::get());});
     listenForSettingChanges<bool>("auto-safe-mode",[](bool enabled){
         auto& s=shrub::session;
-        if(enabled && (s.mode!=shrub::Mode::Idle || s.stepping || s.speed!=1.f))s.protect(PlayLayer::get());
+        if(enabled && (s.mode!=shrub::Mode::Idle || shrub::hitboxes || s.stepping || s.speed!=1.f))s.protect(PlayLayer::get());
     });
 
 }

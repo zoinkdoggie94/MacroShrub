@@ -13,16 +13,22 @@ class Manager : public ActionPopup {
     std::vector<LibraryEntry> entries;
     std::vector<size_t> visible;
     std::filesystem::path selected,trashed;
-    std::string query,notice;
+    std::string query=Mod::get()->getSavedValue<std::string>("library-query",""),notice;
+    bool favoritesOnly=Mod::get()->getSavedValue<bool>("library-favorites-only",false);
+    static bool favorite(std::filesystem::path const& path){return Mod::get()->getSavedValue<bool>("macro-favorite:"+path.filename().string(),false);}
+    static void setFavorite(std::filesystem::path const& path,bool value){Mod::get()->setSavedValue("macro-favorite:"+path.filename().string(),value);}
     bool currentLevel=Mod::get()->getSavedValue<bool>("library-level-filter",false),alphabetical=Mod::get()->getSavedValue<bool>("library-sort-name",false);
     CCNode* content=nullptr;
     ScrollLayer* list=nullptr;
     TextInput* searchBox=nullptr;
-    float scroll=0;
+    float scroll=Mod::get()->getSavedValue<float>("library-scroll",0.f);
     void onClose(CCObject* sender) override {
         if(list)scroll=list->getScrollFromTop();
         if(searchBox)query=searchBox->getString();
         Mod::get()->setSavedValue("library-selection",selected.filename().string());
+        Mod::get()->setSavedValue("library-query",query);
+        Mod::get()->setSavedValue("library-scroll",scroll);
+        Mod::get()->setSavedValue("library-favorites-only",favoritesOnly);
         Mod::get()->setSavedValue("library-level-filter",currentLevel);
         Mod::get()->setSavedValue("library-sort-name",alphabetical);
         Popup::onClose(sender);
@@ -59,7 +65,9 @@ class Manager : public ActionPopup {
     void namedSave() {
         if(session.replay.inputs.empty())throw std::runtime_error("Record some inputs before saving");
         NameDialog::show("Save recording",session.name.empty()?defaultName():session.name,[self=Ref(this)](std::string name){
-            session.name=name;if(session.mode==Mode::Record)session.recordingName=name;save(true);self->notice="Saved: "+session.name;self->selected=session.savedPath;self->scan();self->refresh();
+            auto previousName=session.name,previousRecordingName=session.recordingName;
+            session.name=name;if(session.mode==Mode::Record)session.recordingName=name;
+            try{save(true);}catch(...){session.name=previousName;session.recordingName=previousRecordingName;throw;}self->notice="Saved: "+session.name;self->selected=session.savedPath;self->scan();self->refresh();
         });
     }
     void startRecording() {
@@ -76,7 +84,7 @@ class Manager : public ActionPopup {
             if(!duplicate && name==e.name)return;
             if(precision::nameExists(directory(),name))throw std::runtime_error("That name already exists; choose another");
             auto dest=directory()/(name+".shrub");
-            if(duplicate)std::filesystem::copy_file(e.path,dest);else std::filesystem::rename(e.path,dest);
+            if(duplicate)std::filesystem::copy_file(e.path,dest);else {std::filesystem::rename(e.path,dest);if(favorite(e.path)){setFavorite(dest,true);setFavorite(e.path,false);}}
             if(!duplicate && session.savedPath==e.path){session.savedPath=dest;session.name=name;}
             self->selected=dest;self->notice=duplicate?"Copy saved":"Macro renamed";self->scan();self->refresh();
         });
@@ -90,7 +98,7 @@ class Manager : public ActionPopup {
                 auto trash=directory()/"Trash";std::filesystem::create_directories(trash);
                 auto dest=precision::availablePath(trash,e.name);std::filesystem::rename(e.path,dest);self->trashed=dest;
                 if(session.savedPath==e.path){session.savedPath.clear();if(!session.dirty){session.replay={};session.name.clear();}}
-                self->notice="Moved to Trash. Restore it in Settings.";self->selected.clear();self->scan();self->refresh();
+                setFavorite(e.path,false);self->notice="Moved to Trash. Restore it in Settings.";self->selected.clear();self->scan();self->refresh();
             }catch(std::exception const& ex){alert(ex.what());}
         });
     }
@@ -128,21 +136,23 @@ class Manager : public ActionPopup {
     }
     void filterRows() {
         visible.clear();auto search=precision::folded(query);auto p=PlayLayer::get();
-        uint64_t hash=p?precision::levelFingerprint(p->m_level->m_levelString):0;
+        uint64_t hash=p && p->m_level?precision::levelFingerprint(p->m_level->m_levelString):0;
         for(size_t i=0;i<entries.size();++i){auto const&e=entries[i];
-            if(currentLevel && (!p || (e.hash?e.hash!=hash:e.levelID!=static_cast<uint64_t>(p->m_level->m_levelID.value()))))continue;
+            if(favoritesOnly && !favorite(e.path))continue;
+            if(currentLevel && (!p || !p->m_level || (e.hash?e.hash!=hash:e.levelID!=static_cast<uint64_t>(p->m_level->m_levelID.value()))))continue;
             if(!search.empty() && precision::folded(e.name+" "+e.level).find(search)==std::string::npos)continue;
             visible.push_back(i);
         }
     }
+    void rememberLibrary(){if(list)scroll=list->getScrollFromTop();if(searchBox)query=searchBox->getString();}
     void refresh() {
         if(!content)return;
         list=nullptr;searchBox=nullptr;content->removeAllChildren();clearActions();
         setTitle("MacroShrub","bigFont.fnt",.55f);
-        btn("Recorder",65,234,94,[this]{page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
-        btn("Library",167,234,94,[this]{page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
+        btn("Recorder",65,234,94,[this]{rememberLibrary();page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
+        btn("Library",167,234,94,[this]{rememberLibrary();page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
         btn("Editor",267,234,90,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
-        btn("Settings",363,234,84,[this]{page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
+        btn("Settings",363,234,84,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
         if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else settings();
         label(notice.empty()?(session.protectedAttempt?"Protected attempt - legitimate progress is disabled":"No gameplay overlay - controls stay in this menu"):notice,210,15,.43f,386);
     }
@@ -156,7 +166,7 @@ class Manager : public ActionPopup {
         btn("New recording",84,128,132,[this]{startRecording();},true,idle);
         btn("Play",224,128,132,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,idle&&has);
         btn(session.mode==Mode::Record?"Save & stop":"Stop",354,128,108,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},false,!idle||session.stepping||session.speed!=1.f);
-        btn("Name / Save copy",106,93,176,[this]{namedSave();},false,has);
+        btn("Name / Save copy",106,93,176,[this]{namedSave();},false,has && session.mode!=Mode::Play);
         btn("Browse recordings",306,93,192,[this]{page=Page::Library;scan();refresh();});
         label("Recording speed",77,61,.46f,130);
         for(int i=0;i<3;++i){float v=i==0?.25f:i==1?.5f:1.f;
@@ -170,7 +180,8 @@ class Manager : public ActionPopup {
         searchBox=TextInput::create(CCSize{174,26},"Search name or level","chatFont.fnt");searchBox->setString(query);searchBox->setPosition({105,200});content->addChild(searchBox);
         btn("Find",221,200,52,[this]{query=searchBox->getString();scroll=0;refresh();});
         btn(currentLevel?"This level":"All levels",68,168,100,[this]{query=searchBox->getString();currentLevel=!currentLevel;scroll=0;refresh();},currentLevel);
-        btn(alphabetical?"Name A-Z":"Newest",187,168,118,[this]{query=searchBox->getString();alphabetical=!alphabetical;sort();scroll=0;refresh();});
+        btn(alphabetical?"A-Z":"Newest",156,168,70,[this]{query=searchBox->getString();alphabetical=!alphabetical;sort();scroll=0;refresh();});
+        btn(favoritesOnly?"Starred":"All",227,168,58,[this]{query=searchBox->getString();favoritesOnly=!favoritesOnly;scroll=0;refresh();},favoritesOnly);
         filterRows();
         list=ScrollLayer::create(CCSize{232,117});list->setPosition({16,36});content->addChild(list);
         auto height=std::max(117.f,float(visible.size())*42);list->m_contentLayer->setContentSize({232,height});
@@ -179,24 +190,26 @@ class Manager : public ActionPopup {
             action(menu,"",116,y,228,[this,path=e.path]{query=searchBox->getString();scroll=list->getScrollFromTop();selected=path;refresh();},selected==e.path,true,39);
             // Labels belong to the row, and therefore follow its press animation and clipping.
             auto item=static_cast<CCNode*>(menu->getChildren()->lastObject());
-            textAt(item,e.name,114,26.5f,.62f,214);
+            textAt(item,(favorite(e.path)?"* ":"")+e.name,114,26.5f,.62f,214);
             auto info=e.error.empty()?fmt::format("{} / {} / {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable file - select for details";
             textAt(item,info,114,10.5f,.4f,214,{165,184,201});
         }
         list->scrollToTop();list->scrollToFromTop(scroll);
-        if(visible.empty())textAt(list->m_contentLayer,query.empty()?"No recordings here yet":"No matching recordings",116,62,.5f,220);
+        if(visible.empty())textAt(list->m_contentLayer,query.empty() && !favoritesOnly && !currentLevel?"No recordings here yet":"No matching recordings",116,62,.5f,220);
         auto it=std::find_if(entries.begin(),entries.end(),[this](auto const&e){return e.path==selected;});
-        bool has=it!=entries.end(),valid=has&&it->error.empty();
+        bool has=it!=entries.end() && std::any_of(visible.begin(),visible.end(),[&](size_t n){return entries[n].path==selected;}),valid=has&&it->error.empty();
+        bool idle=session.mode==Mode::Idle;
+        btn(has && favorite(selected)?"Unstar":"Star",294,32,62,[this]{rememberLibrary();setFavorite(selected,!favorite(selected));refresh();},has && favorite(selected),has);
         label(has?it->name:"Select a recording",332,202,.58f,142);
         label(has?date(it->created):"Then load or play it",332,182,.42f,142);
         if(has && !valid)btn("File error",332,156,136,[this]{alert(chosen().error);});
-        else btn("Load & play",332,156,136,[this]{openSelected(true);},true,valid);
-        btn("Load into editor",332,125,136,[this]{openSelected(false);if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();},false,valid);
+        else btn("Load & play",332,156,136,[this]{openSelected(true);},true,valid&&idle);
+        btn("Load into editor",332,125,136,[this]{openSelected(false);if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();},false,valid&&idle);
         btn("Rename",294,94,62,[this]{rename(false);},false,has);
         btn("Copy",368,94,66,[this]{rename(true);},false,valid);
         btn("Export",294,63,62,[this]{exportReplay(precision::readMacro(chosen().path));},false,valid);
         btn("Trash",368,63,66,[this]{remove();},false,has);
-        btn("Import",332,32,136,[this]{importMacro();});
+        btn("Import",368,32,66,[this]{importMacro();},false,idle);
     }
     void settings() {
         label("Recording and playback",210,202,.65f);
