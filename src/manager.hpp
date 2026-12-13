@@ -64,13 +64,14 @@ class Manager : public ActionPopup {
     }
     void startRecording() {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop the current recording or playback first");
-        auto suggested=PlayLayer::get()?std::string(PlayLayer::get()->m_level->m_levelName.c_str())+" - Take":defaultName();
+        auto suggested=defaultName();
         NameDialog::show("Name your recording",suggested,[self=Ref(this)](std::string name){
             controlRecord(name);self->notice="Recording from the beginning. Resume the level.";self->refresh();
         });
     }
     void rename(bool duplicate) {
         auto e=chosen();
+        if(!duplicate && session.mode!=Mode::Idle && session.savedPath==e.path)throw std::runtime_error("Stop before renaming the active recording");
         NameDialog::show(duplicate?"Duplicate macro":"Rename macro",e.name+(duplicate?" copy":""),[self=Ref(this),e,duplicate](std::string name){
             if(!duplicate && name==e.name)return;
             if(precision::nameExists(directory(),name))throw std::runtime_error("That name already exists; choose another");
@@ -82,12 +83,13 @@ class Manager : public ActionPopup {
     }
     void remove() {
         auto e=chosen();
+        if(session.mode!=Mode::Idle && session.savedPath==e.path)throw std::runtime_error("Stop before removing the active recording");
         createQuickPopup("Move to Trash?","This recording can be restored from Trash.","Cancel","Move",[self=Ref(this),e](FLAlertLayer*,bool yes){
             if(!yes)return;
             try {
                 auto trash=directory()/"Trash";std::filesystem::create_directories(trash);
                 auto dest=precision::availablePath(trash,e.name);std::filesystem::rename(e.path,dest);self->trashed=dest;
-                if(session.savedPath==e.path){session.savedPath.clear();session.dirty=true;}
+                if(session.savedPath==e.path){session.savedPath.clear();if(!session.dirty){session.replay={};session.name.clear();}}
                 self->notice="Moved to Trash. Restore it in Settings.";self->selected.clear();self->scan();self->refresh();
             }catch(std::exception const& ex){alert(ex.what());}
         });

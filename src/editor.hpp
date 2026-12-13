@@ -28,7 +28,7 @@ class Editor : public ActionPopup {
         if(i.tick<windowStart || i.tick-windowStart>windowSize)windowStart=i.tick>windowSize/2?i.tick-windowSize/2:0;
         refresh(i.tick);
     }
-    std::pair<size_t,size_t> bounds(){auto last=number(range);if(!last)throw std::runtime_error("Input numbers start at 1");return std::minmax(selected,size_t(last-1));}
+    std::pair<size_t,size_t> bounds(){auto last=number(range);if(!last)throw std::runtime_error("Input numbers start at 1");rangeLast=size_t(last-1);precision::checkRange(history.value(),std::min(selected,rangeLast),std::max(selected,rangeLast));return std::minmax(selected,rangeLast);}
     void commit(precision::Replay r,uint64_t at){history.commit(std::move(r));message="Draft changed - save a copy when ready";refresh(at);}
     void saveCopy(){
         auto value=history.value();if(value.inputs.empty())throw std::runtime_error("There are no inputs to save");
@@ -39,6 +39,7 @@ class Editor : public ActionPopup {
         });
     }
     void drawTimeline(){
+        windowStart=std::min(windowStart,UINT64_MAX-windowSize);
         // Six stable lanes: player and button never share the same hit target.
         char const* names[]={"P1 Jump","P1 Left","P1 Right","P2 Jump","P2 Left","P2 Right"};
         auto const& inputs=history.value().inputs;
@@ -80,7 +81,7 @@ class Editor : public ActionPopup {
         btn("Zoom +",115,245,72,[this]{windowSize=std::max<uint64_t>(8,windowSize/2);refresh();});
         btn("Zoom -",194,245,72,[this]{windowSize=std::min<uint64_t>(1048576,windowSize*2);refresh();});
         btn(rangeMode?"Range: on":"Range: off",283,245,94,[this]{rangeMode=!rangeMode;refresh();},rangeMode);
-        btn("Go",373,245,68,[this]{windowStart=number(frame);if(windowStart>UINT64_MAX-windowSize)throw std::runtime_error("Frame is too large");refresh();});
+        btn("Go",373,245,68,[this]{auto target=number(frame);if(target>UINT64_MAX-windowSize)throw std::runtime_error("Frame is too large");windowStart=target;refresh();});
         textAt(content,fmt::format("Input {} of {}",r.inputs.empty()?0:selected+1,r.inputs.size()),66,125,.45f,120);
         btn("Prev",28,103,44,[this]{if(selected)select(selected-1);},false,selected>0);
         btn("Next",80,103,48,[this]{select(selected+1);},false,selected+1<r.inputs.size());

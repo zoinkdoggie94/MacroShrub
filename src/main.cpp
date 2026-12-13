@@ -72,7 +72,7 @@ void startJournal() {
     session.journalPath=path;session.journalClean=false;
 }
 std::string defaultName() {
-    auto name=session.replay.levelName.empty()?"Recording":session.replay.levelName;
+    auto p=PlayLayer::get();auto name=p?std::string(p->m_level->m_levelName.c_str()):session.replay.levelName.empty()?"Recording":session.replay.levelName;
     for(auto& c:name)if(static_cast<unsigned char>(c)<32 || std::string_view("/\\:*?\"<>|").find(c)!=std::string_view::npos)c='-';
     name=name.substr(0,45);
     try{return precision::macroName(name)+" - Take";}catch(...){return "Recording - Take";}
