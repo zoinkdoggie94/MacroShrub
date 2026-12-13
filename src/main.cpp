@@ -67,12 +67,14 @@ std::filesystem::path directory() {
     std::filesystem::create_directories(path); return path;
 }
 void startJournal() {
-    session.closeJournal();
+    auto oldPath=session.journalPath;
     auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
     auto path=directory()/(std::to_string(stamp)+".shrubjournal");
     while(std::filesystem::exists(path))path=directory()/(std::to_string(++stamp)+".shrubjournal");
-    session.journal=std::make_unique<precision::Journal>(path,session.replay);
-    session.journalPath=path;session.journalClean=false;
+    auto replacement=std::make_unique<precision::Journal>(path,session.replay);
+    session.journal=std::move(replacement);
+    if(!oldPath.empty()){std::error_code ec;std::filesystem::remove(oldPath,ec);}
+    session.journalPath=path;session.journalClean=session.replay.inputs.empty();
 }
 std::string defaultName() {
     auto p=PlayLayer::get();auto name=p?std::string(p->m_level->m_levelName.c_str()):session.replay.levelName.empty()?"Recording":session.replay.levelName;
@@ -83,7 +85,7 @@ std::string defaultName() {
 void save(bool copy=false) {
     if(session.mode==Mode::Record){session.dirty|=session.replay.endTick!=session.frame;session.replay.endTick=session.frame;}
     if(!copy && !session.dirty && !session.savedPath.empty() && std::filesystem::exists(session.savedPath))return;
-    if(session.replay.inputs.empty())return;
+    if(session.replay.inputs.empty()){session.journalClean=true;return;}
     auto path=precision::availablePath(directory(),session.mode==Mode::Record && !session.recordingName.empty()?session.recordingName:session.name.empty()?defaultName():session.name);
     precision::writeMacro(path,session.replay);
     session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.journalClean=true;
@@ -92,6 +94,7 @@ void load(std::filesystem::path const& path) {
     auto replay=precision::readMacro(path);
     if(session.dirty && !session.replay.inputs.empty())save();
     session.stop();session.replay=std::move(replay);session.name=path.stem().string();session.savedPath=path;session.dirty=false;
+    session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
 }
 void controlRecord(std::string name="") {
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
@@ -105,7 +108,8 @@ void controlRecord(std::string name="") {
         session.replay.levelName=p->m_level->m_levelName.c_str();
         session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         session.name=name.empty()?defaultName():precision::macroName(name);session.recordingName=session.name;session.savedPath.clear();session.dirty=true;
-        session.error.clear();session.replay.inputs.reserve(65536);session.replay.probes.reserve(8192); session.mode=Mode::Record;
+        session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
+        session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.replay.inputs.reserve(4096);session.replay.probes.reserve(256); session.mode=Mode::Record;
         p->resetLevelFromStart();
 }
 void controlPlay() {
@@ -123,6 +127,7 @@ void controlPlay() {
             if(!cbf->getSettingValue<bool>("soft-toggle"))
                 throw std::runtime_error("Disable CBF input processing before playback; this engine uses fixed physics steps");
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
+        if(session.dirty)save();
         session.closeJournal();session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
         session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
 }
@@ -173,7 +178,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         auto& s=shrub::session;
         if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==this){
             if(shrub::capture.starting())return;
-            if(shrub::capture.failed() && s.mode==shrub::Mode::Play){s.error=shrub::capture.message();s.stop();shrub::capture.acknowledgeFailure();}
+            if(shrub::capture.failed()){if(s.mode==shrub::Mode::Play){s.error=shrub::capture.message();s.stop();}shrub::capture.acknowledgeFailure();}
         }
         if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && (s.stepping || s.speed!=1.f)) {
             if(!s.protectedAttempt) s.protect(PlayLayer::get());
@@ -216,7 +221,8 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         s.frame=frame;
         if(m_player1) {
             if(s.mode==shrub::Mode::Record && s.frame%60==0 && s.replay.probes.size()<8192 && (s.replay.probes.empty() || s.replay.probes.back().tick!=s.frame)) {
-                auto a=m_player1->getPosition(),b=m_player2?m_player2->getPosition():a;s.replay.probes.push_back({s.frame,a.x,a.y,b.x,b.y});
+                auto a=m_player1->getPosition(),b=m_player2?m_player2->getPosition():a;
+                if(std::isfinite(a.x)&&std::isfinite(a.y)&&std::isfinite(b.x)&&std::isfinite(b.y)){s.replay.probes.push_back({s.frame,a.x,a.y,b.x,b.y});s.dirty=true;}
             }
             if(s.mode==shrub::Mode::Play)while(s.probeCursor<s.replay.probes.size() && s.replay.probes[s.probeCursor].tick<=s.frame) {
                 auto const& sample=s.replay.probes[s.probeCursor++];auto a=m_player1->getPosition(),b=m_player2?m_player2->getPosition():a;
@@ -291,7 +297,7 @@ class $modify(ShrubPlay,PlayLayer) {
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
         s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.firstMismatch.clear();s.endApplied=false;
         if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
-        if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
+        if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint())) {
             try {shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
@@ -361,9 +367,10 @@ $on_mod(Loaded) {
             if(entry.is_regular_file() && entry.path().extension()==".shrubjournal")pending.push_back(entry.path());
         for(auto const& path:pending) {
             try {
-                auto result=precision::recoverJournal(path);shrub::session.replay=std::move(result.replay);
-                shrub::session.name="Recovered recording";shrub::session.savedPath.clear();shrub::session.dirty=true;
-                shrub::save();std::filesystem::remove(path);
+                auto result=precision::recoverJournal(path);if(!result.replay.inputs.empty()){
+                    auto dest=precision::availablePath(shrub::directory(),"Recovered recording");precision::writeMacro(dest,result.replay);
+                }
+                std::filesystem::remove(path);
                 log::info("Recovered MacroShrub recording; incomplete tail: {}",result.incompleteTail);
             }catch(std::exception const&e){log::warn("MacroShrub recovery: {}",e.what());}
         }

@@ -43,6 +43,7 @@ inline Recovery recoverJournal(std::filesystem::path const& path) {
         auto flags=event[8];
         if(flags>15 || ((flags>>1)&3)>2 || (!result.replay.inputs.empty() && tick<result.replay.inputs.back().tick) || result.replay.inputs.size()>=10000000){result.incompleteTail=true;break;}
         result.replay.inputs.push_back({tick,uint8_t(flags&1),uint8_t((flags>>1)&3),bool(flags&8)});
+        result.replay.endTick=std::max(result.replay.endTick,tick);
     }
     if(in.gcount()!=0)result.incompleteTail=true;
     validate(result.replay);return result;

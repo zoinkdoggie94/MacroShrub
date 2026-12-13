@@ -52,7 +52,7 @@ int main() {
     auto gif=std::filesystem::temp_directory_path()/"macroshrub-trace-test.gif";std::filesystem::remove(gif);
     writeTraceGif(gif,r);std::ifstream image(gif,std::ios::binary);char signature[6]{};image.read(signature,6);check(std::string(signature,6)=="GIF89a");image.close();
     rejects([&]{writeTraceGif(gif,r);});std::filesystem::remove(gif);
-    History bounded(r);for(int n=0;n<100;++n)bounded.commit(r);
+    History bounded(r);bounded.commit(r);check(!bounded.canUndo());for(int n=0;n<100;++n){auto value=r;value.endTick+=n+1;bounded.commit(value);}
     unsigned undos=0;while(bounded.undo())++undos;check(undos==32);
     auto copied=copyRange(r,1,3);check(copied.size()==3 && copied.front().tick==0);
     auto pasted=pasteRange(r,copied,100);check(pasted.inputs.size()==9 && pasted.inputs.back().tick==100);
@@ -76,7 +76,7 @@ int main() {
     auto path=std::filesystem::temp_directory_path()/"macroshrub-journal-test.bin";
     std::filesystem::remove(path);
     {Journal journal(path,Replay{});check(journal.append({1,0,0,true}));check(journal.append({2,1,2,false}));}
-    auto recovered=recoverJournal(path);check(!recovered.incompleteTail);check(recovered.replay.inputs.size()==2);
+    auto recovered=recoverJournal(path);check(!recovered.incompleteTail);check(recovered.replay.inputs.size()==2);check(recovered.replay.endTick==2);
     {std::ofstream tail(path,std::ios::binary|std::ios::app);tail.write("bad",3);}
     recovered=recoverJournal(path);check(recovered.incompleteTail);check(recovered.replay.inputs.size()==2);
     std::filesystem::resize_file(path,std::filesystem::file_size(path)-8);
