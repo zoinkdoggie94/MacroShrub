@@ -152,10 +152,11 @@ class Manager : public ActionPopup {
         if(!content)return;
         list=nullptr;searchBox=nullptr;content->removeAllChildren();clearActions();
         setTitle("MacroShrub","bigFont.fnt",.55f);
-        btn("Recorder",65,234,94,[this]{rememberLibrary();page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
-        btn("Library",167,234,94,[this]{rememberLibrary();page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
-        btn("Editor",267,234,90,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
-        btn("Settings",363,234,84,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings||page==Page::Showcase||page==Page::Capture);
+        btn("Recorder",53,234,78,[this]{rememberLibrary();page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
+        btn("Library",132,234,72,[this]{rememberLibrary();page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
+        btn("Editor",207,234,70,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
+        btn("Showcase",290,234,86,[this]{rememberLibrary();page=Page::Capture;notice.clear();refresh();},page==Page::Showcase||page==Page::Capture);
+        btn("Settings",371,234,70,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
         if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Showcase)showcase();else if(page==Page::Capture)videoPage();else settings();
         label(notice.empty()?(session.protectedAttempt?"Protected attempt - legitimate progress is disabled":"No gameplay overlay - controls stay in this menu"):notice,210,15,.43f,386);
     }
@@ -184,6 +185,7 @@ class Manager : public ActionPopup {
         else label("New recordings start at the beginning; earlier takes are kept.",210,35,.42f);
     }
     void library() {
+        auto detailPanel=CCLayerColor::create({30,41,54,255},150,184);detailPanel->setPosition({256,19});content->addChild(detailPanel);
         searchBox=TextInput::create(CCSize{174,26},"Search name or level","chatFont.fnt");searchBox->setString(query);searchBox->setPosition({105,200});content->addChild(searchBox);
         btn("Find",221,200,52,[this]{query=searchBox->getString();scroll=0;refresh();});
         btn(currentLevel?"This level":"All levels",68,168,100,[this]{query=searchBox->getString();currentLevel=!currentLevel;scroll=0;refresh();},currentLevel);
@@ -219,6 +221,7 @@ class Manager : public ActionPopup {
         btn("Import",368,32,66,[this]{importMacro();},false,idle);
     }
     void videoPage(){
+        auto panel=CCLayerColor::create({29,39,52,255},392,111);panel->setPosition({14,102});content->addChild(panel);
         label("Gameplay video",210,201,.78f);
         label("Actual game frames | 30 FPS | silent AVI",210,178,.52f);
         label(capture.status.empty()?"Load a macro, then start a video capture.":capture.status,210,151,.47f,380);
@@ -232,7 +235,15 @@ class Manager : public ActionPopup {
         },true,capture.active()||(session.mode==Mode::Idle&&!session.replay.inputs.empty()));
         btn(showForecast?"Live preview: on":"Live preview: off",210,80,220, [this]{Mod::get()->setSettingValue<bool>("live-forecast",!showForecast);refresh();},showForecast);
         label("Motion forecast is approximate; no collision simulation.",210,56,.4f);
-        btn("Recorded path",210,30,180,[this]{page=Page::Showcase;refresh();});
+        btn("Recorded path",109,30,178,[this]{page=Page::Showcase;refresh();});
+        btn("Export last video",311,30,178,[this]{
+            auto source=capture.path;if(source.empty()||!std::filesystem::exists(source))throw std::runtime_error("No completed video in this session");
+            async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="Gameplay video",.files={"*.avi"}}}}),[source](file::PickResult result){
+                if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
+                try{auto dest=std::filesystem::path(result.unwrap()->string());if(dest.extension()!=".avi")dest+=".avi";if(std::filesystem::exists(dest))throw std::runtime_error("Choose a new filename");std::filesystem::copy_file(source,dest);alert("Video exported");}
+                catch(std::exception const&e){alert(e.what());}
+            });
+        },false,!capture.active()&&!capture.path.empty()&&std::filesystem::exists(capture.path));
     }
     void showcase() {
         auto const& r=session.replay;
@@ -259,6 +270,7 @@ class Manager : public ActionPopup {
         },true);
     }
     void settings() {
+        auto panel=CCLayerColor::create({29,39,52,255},394,178);panel->setPosition({13,20});content->addChild(panel);
         label("Recording and playback",210,202,.65f);
         btn("End: "+endBehavior,113,169,186,[this]{endBehavior=endBehavior=="Release"?"Hold":endBehavior=="Hold"?"Pause":"Release";Mod::get()->setSettingValue<std::string>("end-behavior",endBehavior);refresh();});
         btn(hitboxes?"Hitboxes: on":"Hitboxes: off",309,169,186,[this]{Mod::get()->setSettingValue<bool>("hitboxes",!hitboxes);refresh();},hitboxes);
@@ -268,7 +280,7 @@ class Manager : public ActionPopup {
         btn("Replay diagnostics",113,97,186,[]{alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}\n{}",session.lateInputs,session.positionMismatches,session.firstMismatch.empty()?"No divergence detected":session.firstMismatch,session.error.empty()?"No reported errors":session.error));});
         btn("Restore Trash",309,97,186,[this]{restoreTrash();});
         btn("Export current macro",113,61,186,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
-        btn("Showcase / video",309,61,186,[this]{page=Page::Capture;refresh();});
+        btn("Help",309,61,186,[]{alert("Recorder: record, play, or branch a take.\nLibrary: browse, rename, and export macros.\nEditor: edit and splice inputs.\nShowcase: capture actual gameplay or preview recorded paths.");});
         action(m_buttonMenu,stopOnDesync?"Stop on desync: on":"Stop on desync: off",113,33,186,[this]{Mod::get()->setSettingValue<bool>("stop-on-desync",!stopOnDesync);refresh();},stopOnDesync,true,22);
         action(m_buttonMenu,"Compatibility",309,33,186,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback. Other timing-changing mods may also conflict.":"Standalone CBF is not loaded. MacroShrub uses fixed physics ticks; other timing-changing mods may conflict.");},false,true,22);
     }
