@@ -163,15 +163,15 @@ class Editor : public ActionPopup {
         textAt(content,"Shift frames",304,86,.35f,78);shift=field(304,66,78,"Frames","1");
         btn("-",367,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),true),number(frame));},false,!r.inputs.empty());
         btn("+",400,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),false),number(frame));},false,!r.inputs.empty());
-        btn("Copy",37,45,58,[this]{auto [a,b]=bounds();clipboard=precision::copyRange(history.value(),a,b);message=fmt::format("Copied {} inputs. Set a frame, then Paste.",clipboard.size());refresh();},false,!r.inputs.empty());
-        btn("Paste",102,45,58,[this]{commit(precision::pasteRange(history.value(),clipboard,number(frame)),number(frame));},false,!clipboard.empty());
-        btn("Delete",168,45,62,[this]{auto [a,b]=bounds();commit(precision::eraseRange(history.value(),a,b),number(frame));},false,!r.inputs.empty());
-        btn("Undo",232,45,56,[this]{history.undo();refresh();},false,history.canUndo());
-        btn("Redo",294,45,56,[this]{history.redo();refresh();},false,history.canRedo());
-        btn("Save as",371,45,86,[this]{saveCopy();},true,!r.inputs.empty());
-        btn("Go to frame",61,14,102,[this]{auto target=number(frame);windowStart=std::min(target,UINT64_MAX-windowSize);refresh(target);});
-        btn("Splice take",359,14,104,[this]{splice();},false,!r.inputs.empty());
-        textAt(content,message.empty()?(dragMode?"Drag an input horizontally":"Select a range to splice"):message,210,14,.36f,185);
+        btn("Copy",37,36,58,[this]{auto [a,b]=bounds();clipboard=precision::copyRange(history.value(),a,b);message=fmt::format("Copied {} inputs. Set a frame, then Paste.",clipboard.size());refresh();},false,!r.inputs.empty());
+        btn("Paste",102,36,58,[this]{commit(precision::pasteRange(history.value(),clipboard,number(frame)),number(frame));},false,!clipboard.empty());
+        btn("Delete",168,36,62,[this]{auto [a,b]=bounds();commit(precision::eraseRange(history.value(),a,b),number(frame));},false,!r.inputs.empty());
+        btn("Undo",232,36,56,[this]{history.undo();refresh();},false,history.canUndo());
+        btn("Redo",294,36,56,[this]{history.redo();refresh();},false,history.canRedo());
+        btn("Save as",371,36,86,[this]{saveCopy();},true,!r.inputs.empty());
+        action(m_buttonMenu,"Go to frame",61,11,102,[this]{auto target=number(frame);windowStart=std::min(target,UINT64_MAX-windowSize);refresh(target);},false,true,18);
+        action(m_buttonMenu,"Splice take",359,11,104,[this]{splice();},false,!r.inputs.empty(),18);
+        textAt(content,message.empty()?(dragMode?"Drag an input horizontally":"Select a range to splice"):message,210,11,.36f,185);
     }
     void onClose(CCObject* sender) override {
         Mod::get()->setSavedValue("editor-zoom",int(windowSize));
