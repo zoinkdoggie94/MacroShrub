@@ -1,0 +1,47 @@
+#pragma once
+#include <functional>
+namespace shrub {
+inline CCLabelBMFont* textAt(CCNode* parent,std::string const& text,float x,float y,float scale=.55f,float width=380,ccColor3B color={220,227,236}) {
+    auto label=CCLabelBMFont::create(text.c_str(),"chatFont.fnt");label->limitLabelWidth(width,scale,.3f);
+    label->setColor(color);label->setPosition({x,y});parent->addChild(label);return label;
+}
+class ActionPopup : public Popup {
+    std::vector<std::function<void()>> actions;
+    void dispatch(CCObject* sender) {
+        auto index=static_cast<CCNode*>(sender)->getTag();
+        if(index<0 || size_t(index)>=actions.size())return;
+        auto action=actions[index]; // The action may rebuild the view.
+        try{action();}catch(std::exception const& e){alert(e.what());}
+    }
+protected:
+    void clearActions(){m_buttonMenu->removeAllChildren();actions.clear();}
+    CCMenuItemSpriteExtra* action(CCMenu* parent,std::string const& title,float x,float y,float width,std::function<void()> fn,bool active=false,bool enabled=true,float height=26) {
+        auto bg=NineSlice::create("rounded.png"_spr);bg->setContentSize({width,height});
+        bg->setColor(active?ccColor3B{45,115,133}:ccColor3B{48,56,70});
+        textAt(bg,title,width/2,height/2,.62f,width-12,enabled?ccColor3B{239,244,250}:ccColor3B{118,128,143});
+        auto item=CCMenuItemSpriteExtra::create(bg,this,menu_selector(ActionPopup::dispatch));
+        item->setPosition({x,y});item->setTag(int(actions.size()));item->setEnabled(enabled);parent->addChild(item);actions.push_back(std::move(fn));return item;
+    }
+    void fit(float width,float height) {
+        m_bgSprite->setColor({25,30,40});m_closeBtn->setScale(.55f);
+        auto size=CCDirector::sharedDirector()->getWinSize();
+        m_mainLayer->setScale(std::min({1.f,(size.width-18)/width,(size.height-18)/height}));
+    }
+};
+class NameDialog : public ActionPopup {
+    TextInput* input=nullptr;
+    std::function<void(std::string)> accept;
+public:
+    static void show(std::string const& title,std::string const& initial,std::function<void(std::string)> callback) {
+        auto p=new NameDialog;
+        if(!p->init(310,160,"rounded.png"_spr)){delete p;return;}
+        p->autorelease();p->fit(310,160);p->setTitle(title,"bigFont.fnt",.5f);p->accept=std::move(callback);
+        p->input=TextInput::create(270,"Macro name","chatFont.fnt");p->input->setMaxCharCount(80);p->input->setCommonFilter(CommonFilter::Text);
+        p->input->setString(initial);p->input->setPosition({155,90});p->m_mainLayer->addChild(p->input);
+        textAt(p->m_mainLayer,"Existing recordings are kept",155,60,.45f,270);
+        p->action(p->m_buttonMenu,"Cancel",80,27,120,[p]{p->onClose(nullptr);});
+        p->action(p->m_buttonMenu,"Continue",225,27,120,[p]{auto name=precision::macroName(p->input->getString());p->accept(name);p->onClose(nullptr);},true);
+        p->Popup::show();
+    }
+};
+}

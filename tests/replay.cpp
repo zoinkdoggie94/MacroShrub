@@ -1,6 +1,7 @@
 #include "replay.hpp"
 #include "edit.hpp"
 #include "journal.hpp"
+#include "storage.hpp"
 #include <iostream>
 #include <random>
 using namespace precision;
@@ -30,7 +31,7 @@ int main() {
     AttemptProtection guard; guard.begin(false); check(!guard.protectedAttempt());
     guard.assist(); guard.assist(false); check(guard.protectedAttempt());
     guard.begin(false); check(!guard.protectedAttempt()); guard.begin(true); check(guard.protectedAttempt());
-    History h(r); auto edited=r; edited.inputs.pop_back(); h.commit(edited);
+    History h(r); auto edited=r; edited.inputs.pop_back(); h.commit(edited);edited.probes.clear();
     check(h.undo() && h.value()==r); check(h.redo() && h.value()==edited);
     h.undo(); h.commit(r); check(!h.redo());
     check(levelFingerprint("abc")!=levelFingerprint("abd"));
@@ -42,6 +43,20 @@ int main() {
     check(r.inputs[1].tick==3);
     History bounded(r);for(int n=0;n<100;++n)bounded.commit(r);
     unsigned undos=0;while(bounded.undo())++undos;check(undos==32);
+    auto copied=copyRange(r,1,3);check(copied.size()==3 && copied.front().tick==0);
+    auto pasted=pasteRange(r,copied,100);check(pasted.inputs.size()==9 && pasted.inputs.back().tick==100);
+    rejects([&]{pasteRange(r,copyRange(r,0,5),UINT64_MAX);});
+    History diagnostics(r);auto changed=r;changed.inputs.pop_back();diagnostics.commit(changed);check(diagnostics.value().probes.empty());
+    diagnostics.undo();check(diagnostics.value()==r);
+    check(macroName("  My run  ")=="My run");check(macroName("Level (take 2)")=="Level (take 2)");
+    for(auto name:{"", "   ", "../escape", "a/b", "a\\b", "CON", "com1.txt", "name.", "a:b"})rejects([&]{macroName(name);});
+    auto store=std::filesystem::temp_directory_path()/"macroshrub-storage-test";
+    std::filesystem::remove_all(store);std::filesystem::create_directories(store);
+    auto named=availablePath(store,"My run");writeMacro(named,r);check(readMacro(named)==r);
+    check(availablePath(store,"my RUN").stem()=="my RUN (2)");
+    rejects([&]{writeMacro(named,Replay{});});check(readMacro(named)==r);
+    writeMacro(availablePath(store,"My run"),r);check(availablePath(store,"My run").stem()=="My run (3)");
+    std::filesystem::remove_all(store);
     std::mt19937 random(42);
     for(unsigned trial=0;trial<2000;++trial){
         std::vector<uint8_t> corrupt(random()%256);for(auto& b:corrupt)b=uint8_t(random());

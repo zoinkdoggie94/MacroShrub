@@ -1,12 +1,12 @@
-UI cleanup for MacroShrub. Same replay format and recording/playback implementation as alpha.1.
+MacroShrub alpha.3 — named recordings and library
 
-- Removed MacroShrub's in-level Step button and Protected attempt text entirely, including for existing installations.
-- Simplified the main menu to Record, Play, Saved macros and Tools. While assistance is running, a single Stop action replaces Record/Play.
-- Moved file operations into Saved macros → Manage, and diagnostics into Tools.
-- Replaced the bright green button wall with restrained dark buttons and smaller typography.
-- Kept progress protection intact; its status is shown in the pause-menu popup only.
-- Frame stepping remains available under Tools, without an always-visible gameplay control.
+- Name a recording before starting, or save the current draft under a new name.
+- Browse a scrollable library with level names, durations, input counts, dates, name/level search, level filtering, and sorting.
+- Select a recording and Load & Play, rename, duplicate, export, or move it to recoverable Trash.
+- Recorder shows the active macro, state, speed, and save status; recording speed and frame controls are directly available.
+- Editor has six player/button lanes, visible holds, timeline zoom/navigation, input selection, range edits, copy/paste, undo/redo, and named Save As.
+- Unsaved editor changes prompt before closing. Saved recordings are never overwritten. Older native files remain readable.
+- Fixed stale diagnostic samples after recording restarts, end-state restoration at checkpoints, and stale diagnostics after input edits.
+- No permanent gameplay overlay. Settings include progression protection, hitboxes, playback end behavior, diagnostics, and Trash restoration.
 
-Download `zoinkdoggie94.macroshrub.geode` and install it through Geode. On Enterprise iOS, follow the same signed installation process used for alpha.1.
-
-The user reported that alpha.1 records successfully on their device and supplied UI screenshots. This release's UI has been source-reviewed and compiled; it has not been visually tested in the game by the developer. Existing CBF and runtime-validation limitations remain; see README.md. Labels belonging to other installed mods are not modified.
+This remains an alpha. Active CBF substep recording/playback is blocked; changing the UI does not add that integration. Video rendering, trajectory prediction, and game-state seeking are not implemented. The timeline navigates recorded inputs, not the running game's physics.

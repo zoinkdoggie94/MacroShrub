@@ -9,6 +9,9 @@
 #include <Geode/utils/async.hpp>
 #include "core/replay.hpp"
 #include "core/journal.hpp"
+#include "core/storage.hpp"
+#include <Geode/ui/ScrollLayer.hpp>
+#include <ctime>
 #include <fstream>
 #include <chrono>
 
@@ -26,6 +29,9 @@ struct Session {
     uint64_t frame=0;
     bool stepping=false; unsigned pendingSteps=0; float speed=1.f;
     std::string error;
+    std::string name,recordingName;
+    std::filesystem::path savedPath;
+    bool dirty=false;
     std::unique_ptr<precision::Journal> journal;
     std::filesystem::path journalPath;
     bool journalClean=false;
@@ -61,31 +67,26 @@ void startJournal() {
     session.journal=std::make_unique<precision::Journal>(path,session.replay);
     session.journalPath=path;session.journalClean=false;
 }
-void save() {
-    if(session.mode==Mode::Record)session.replay.endTick=session.frame;
-    auto bytes=precision::encode(session.replay);
-    auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
-    auto path=directory()/(std::to_string(stamp)+".shrub");
-    for(unsigned suffix=0;std::filesystem::exists(path);++suffix)
-        path=directory()/(std::to_string(stamp)+"-"+std::to_string(suffix)+".shrub");
-    auto temp=path; temp += ".tmp";
-    std::ofstream out(temp,std::ios::binary|std::ios::trunc);
-    out.write(reinterpret_cast<char const*>(bytes.data()),std::streamsize(bytes.size()));
-    out.flush(); if(!out) throw std::runtime_error("Macro could not be written");
-    out.close(); if(!out) throw std::runtime_error("Macro could not be closed");
-    std::filesystem::rename(temp,path);session.journalClean=true;
+std::string defaultName() {
+    auto name=session.replay.levelName.empty()?"Recording":session.replay.levelName;
+    for(auto& c:name)if(static_cast<unsigned char>(c)<32 || std::string_view("/\\:*?\"<>|").find(c)!=std::string_view::npos)c='-';
+    name=name.substr(0,45);
+    try{return precision::macroName(name)+" - Take";}catch(...){return "Recording - Take";}
+}
+void save(bool copy=false) {
+    if(session.mode==Mode::Record){session.dirty|=session.replay.endTick!=session.frame;session.replay.endTick=session.frame;}
+    if(!copy && !session.dirty && !session.savedPath.empty() && std::filesystem::exists(session.savedPath))return;
+    if(session.replay.inputs.empty())return;
+    auto path=precision::availablePath(directory(),session.mode==Mode::Record && !session.recordingName.empty()?session.recordingName:session.name.empty()?defaultName():session.name);
+    precision::writeMacro(path,session.replay);
+    session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.journalClean=true;
 }
 void load(std::filesystem::path const& path) {
-    auto size=std::filesystem::file_size(path);
-    if(size>100000000) throw std::runtime_error("Macro exceeds size limit");
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    std::ifstream in(path,std::ios::binary);
-    if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size)))
-        throw std::runtime_error("Macro could not be read");
-    auto replay=precision::decode(bytes);
-    session.stop(); session.replay=std::move(replay);
+    auto replay=precision::readMacro(path);
+    if(session.dirty && !session.replay.inputs.empty())save();
+    session.stop();session.replay=std::move(replay);session.name=path.stem().string();session.savedPath=path;session.dirty=false;
 }
-void controlRecord() {
+void controlRecord(std::string name="") {
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
         if(session.mode==Mode::Record) {save();session.stop();return;}
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
@@ -95,6 +96,7 @@ void controlRecord() {
         session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
         session.replay.levelName=p->m_level->m_levelName.c_str();
         session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        session.name=name.empty()?defaultName():precision::macroName(name);session.recordingName=session.name;session.savedPath.clear();session.dirty=true;
         session.error.clear();session.replay.inputs.reserve(65536);session.replay.probes.reserve(8192); session.mode=Mode::Record;
         p->resetLevelFromStart();
 }
@@ -125,153 +127,10 @@ void controlStop() {
         }
 }
 }
+#include "widgets.hpp"
 #include "editor.hpp"
 #include "gdr.hpp"
-namespace shrub {
-class Manager : public Popup {
-    std::vector<std::filesystem::path> files;
-    size_t selected=0;
-    TextInput* filename=nullptr;
-    enum class Page {Home, Library, File, Tools};
-    Page page=Page::Home;
-    CCNode* content=nullptr;
-    void label(std::string const& text,float y,float scale=.55f,float width=310) {
-        auto node=CCLabelBMFont::create(text.c_str(),"chatFont.fnt");node->setScale(scale);
-        node->limitLabelWidth(width,scale,.25f);node->setPosition({180,y});content->addChild(node);
-    }
-    void button(char const* text,float x,float y,SEL_MenuHandler action,float width=140,bool primary=false) {
-        auto background=NineSlice::create("rounded.png"_spr);
-        background->setContentSize({width,32});background->setColor(primary?ccColor3B{51,119,140}:ccColor3B{58,65,79});
-        auto caption=CCLabelBMFont::create(text,"bigFont.fnt");caption->setScale(.4f);
-        caption->limitLabelWidth(width-14,.4f,.25f);caption->setPosition({width/2,16});background->addChild(caption);
-        auto item=CCMenuItemSpriteExtra::create(background,this,action);item->setPosition({x,y});m_buttonMenu->addChild(item);
-    }
-    void refresh() {
-        if(!content)return;
-        content->removeAllChildren();m_buttonMenu->removeAllChildren();filename=nullptr;
-        auto const& state=session;
-        if(page==Page::Home){
-            setTitle("MacroShrub","bigFont.fnt",.65f);
-            label(state.mode==Mode::Record?"Recording - pause here to save and stop":state.mode==Mode::Play?"Playing your macro":"Record a run, then play it back",190);
-            if(state.mode==Mode::Idle && !state.stepping && state.speed==1.f){
-                button("Record",100,145,menu_selector(Manager::record),140,true);
-                button("Play",260,145,menu_selector(Manager::play));
-            }else button(state.mode==Mode::Record?"Save & stop":"Stop assistance",180,145,menu_selector(Manager::stop),270,true);
-            button("Saved macros",180,100,menu_selector(Manager::library),300);
-            button("Tools",180,55,menu_selector(Manager::tools),140);
-            label(state.protectedAttempt?"Progress protection is active":"Start recording from the beginning of this level",22,.42f);
-        }else if(page==Page::Library){
-            setTitle("Saved macros","bigFont.fnt",.65f);
-            filename=TextInput::create(225,"Search saved macros","chatFont.fnt");filename->setPosition({145,190});content->addChild(filename);
-            button("Find",295,190,menu_selector(Manager::search),65);
-            label(files.empty()?"No saved macros yet":files[selected].stem().string(),145,.65f,230);
-            label(files.empty()?"Record a run, then choose Save & stop":fmt::format("{} of {}",selected+1,files.size()),123,.45f);
-            if(!files.empty()){
-                button("<",40,145,menu_selector(Manager::previous),30);button(">",320,145,menu_selector(Manager::next),30);
-                button("Load",100,85,menu_selector(Manager::loadMacro),140,true);
-                button("Manage",260,85,menu_selector(Manager::manage));
-            }
-            button("Back",100,35,menu_selector(Manager::home));button("Import",260,35,menu_selector(Manager::importMacro));
-        }else if(page==Page::File){
-            setTitle("Manage saved macro","bigFont.fnt",.6f);
-            label(files.empty()?"No macro selected":files[selected].stem().string(),192);
-            filename=TextInput::create(290,"New name","chatFont.fnt");filename->setPosition({180,153});content->addChild(filename);
-            button("Rename",100,108,menu_selector(Manager::renameMacro));button("Duplicate",260,108,menu_selector(Manager::duplicateMacro));
-            button("Move to trash",180,67,menu_selector(Manager::deleteMacro),230);
-            button("Back",180,25,menu_selector(Manager::library));
-        }else{
-            setTitle("Tools","bigFont.fnt",.65f);
-            label(state.pendingSteps?"One frame queued - close menus and resume":fmt::format("{} inputs  /  speed {}x",state.replay.inputs.size(),state.speed),198);
-            button("Edit inputs",100,163,menu_selector(Manager::edit));button("Speed",260,163,menu_selector(Manager::speed));
-            button(state.stepping?"Disable stepping":"Enable stepping",100,121,menu_selector(Manager::stepping));
-            button("Step once",260,121,menu_selector(Manager::advance));
-            button("Save a copy",100,79,menu_selector(Manager::saveMacro));button("Export",260,79,menu_selector(Manager::exportMacro));
-            button("Back",100,35,menu_selector(Manager::home));button("Diagnostics",260,35,menu_selector(Manager::diagnostics));
-        }
-    }
-    void home(CCObject*) {page=Page::Home;refresh();}
-    void library(CCObject*) {attempt([&]{scan();page=Page::Library;});}
-    void manage(CCObject*) {page=Page::File;refresh();}
-    void tools(CCObject*) {page=Page::Tools;refresh();}
-    void advance(CCObject*) {auto& s=session;s.stepping=true;s.pendingSteps=1;s.protect(PlayLayer::get());refresh();}
-    void diagnostics(CCObject*) {
-        alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}",session.lateInputs,session.positionMismatches,session.error.empty()?"No reported errors":session.error));
-    }
-    template<class F> void attempt(F f) { try {f();refresh();} catch(std::exception const& e){alert(e.what());} }
-    void record(CCObject*) {attempt([]{controlRecord();});}
-    void play(CCObject*) {attempt([]{controlPlay();});}
-    void stop(CCObject*) {attempt([]{controlStop();});}
-    void saveMacro(CCObject*) { attempt([&]{save();scan();}); }
-    void loadMacro(CCObject*) { attempt([&]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before loading a different macro");if(files.empty()) throw std::runtime_error("No saved macros");load(files[selected]);page=Page::Home;}); }
-    void speed(CCObject*) { auto& s=session;s.speed=s.speed==1.f?.5f:s.speed==.5f?.25f:1.f;if(s.speed!=1.f)s.protect(PlayLayer::get());refresh(); }
-    void stepping(CCObject*) { auto& s=session;s.stepping=!s.stepping;s.pendingSteps=0;if(s.stepping)s.protect(PlayLayer::get());refresh(); }
-    void edit(CCObject*) { if(session.mode!=Mode::Idle) {alert("Stop recording or playback before editing");return;} if(auto p=Editor::create()) p->show(); }
-    std::filesystem::path selectedFile() {if(files.empty())throw std::runtime_error("No macro selected");return files[selected];}
-    std::filesystem::path namedPath() {
-        auto name=filename->getString();
-        if(name.empty() || name.size()>80 || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-")!=std::string::npos)
-            throw std::runtime_error("Use 1-80 letters, numbers, spaces, underscores or hyphens");
-        auto path=directory()/(name+".shrub");if(std::filesystem::exists(path))throw std::runtime_error("That name already exists");return path;
-    }
-    void renameMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::rename(source,dest);scan();page=Page::Library;});}
-    void duplicateMacro(CCObject*) {attempt([&]{auto source=selectedFile();auto dest=namedPath();std::filesystem::copy_file(source,dest);scan();page=Page::Library;});}
-    void deleteMacro(CCObject*) {attempt([&]{
-        auto source=selectedFile();auto trash=directory()/"Trash";std::filesystem::create_directories(trash);
-        auto dest=trash/source.filename();if(std::filesystem::exists(dest))dest+=std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
-        std::filesystem::rename(source,dest);scan();page=Page::Library;
-    });}
-    void search(CCObject*) {attempt([&]{scan();auto query=filename->getString();std::erase_if(files,[&](auto const&p){return p.stem().string().find(query)==std::string::npos;});});}
-    void importMacro(CCObject*) {
-        if(session.mode!=Mode::Idle){alert("Stop before importing");return;}
-        async::spawn(file::pick(file::PickMode::OpenFile,file::FilePickOptions{
-            .filters={{.description="MacroShrub / input-only GDR JSON",.files={"*.shrub","*.json"}}}
-        }),[](file::PickResult result){
-            if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
-            try{
-                if(session.mode!=Mode::Idle)throw std::runtime_error("Recording started while the picker was open; import cancelled");
-                if(!session.replay.inputs.empty())save();
-                auto path=std::filesystem::path(result.unwrap()->string());
-                if(path.extension()==".json"){auto replay=importGdr(path);session.stop();session.replay=std::move(replay);}else load(path);
-                save();alert("Macro imported. Reopen the manager to refresh the list.");
-            }catch(std::exception const&e){alert(e.what());}
-        });
-    }
-    void exportMacro(CCObject*) {attempt([&]{
-        auto bytes=precision::encode(session.replay);
-        async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{
-            .filters={{.description="MacroShrub replay",.files={"*.shrub"}}}
-        }),[bytes=std::move(bytes)](file::PickResult result){
-            if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
-            try{
-                auto path=std::filesystem::path(result.unwrap()->string());
-                if(std::filesystem::exists(path))throw std::runtime_error("Export destination exists; choose a new filename");
-                std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<char const*>(bytes.data()),std::streamsize(bytes.size()));
-                out.close();if(!out)throw std::runtime_error("Export failed; check storage space");
-            }catch(std::exception const&e){alert(e.what());}
-        });
-    });}
-    void next(CCObject*) { if(!files.empty()) selected=(selected+1)%files.size(); refresh(); }
-    void previous(CCObject*) { if(!files.empty()) selected=(selected+files.size()-1)%files.size(); refresh(); }
-    void scan() {
-        files.clear(); for(auto const& entry:std::filesystem::directory_iterator(directory()))
-            if(entry.is_regular_file() && entry.path().extension()==".shrub") files.push_back(entry.path());
-        std::sort(files.begin(),files.end()); selected=0;
-    }
-public:
-    static Manager* create() {
-        auto p=new Manager;
-        if(p->init(360,250,"rounded.png"_spr)) {p->autorelease();p->setup();return p;}
-        delete p;return nullptr;
-    }
-    void setup() {
-        m_bgSprite->setColor({27,33,45});
-        m_closeBtn->setScale(.55f);
-        auto win=CCDirector::sharedDirector()->getWinSize();m_mainLayer->setScale(std::min({1.f,(win.width-20.f)/360.f,(win.height-20.f)/250.f}));
-        content=CCNode::create();m_mainLayer->addChild(content);
-        attempt([&]{scan();});
-    }
-};
-}
+#include "manager.hpp"
 class $modify(ShrubPause,PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
@@ -299,7 +158,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         if(s.mode==shrub::Mode::Record && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && button>=1 && button<=3) {
             if(s.replay.inputs.size()<65536) {
                 precision::Input input{m_gameState.m_currentProgress,uint8_t(!player1),uint8_t(button-1),down};
-                s.replay.inputs.push_back(input);s.journalClean=false;
+                s.replay.inputs.push_back(input);s.journalClean=false;s.dirty=true;
                 if(s.journal && !s.journal->append(input))s.error="Recovery journal write failed; stop and save";
             }
             else {s.stop();s.error="Recording capacity reached; inputs preserved in the recovery journal";}
@@ -352,6 +211,7 @@ class $modify(ShrubPlay,PlayLayer) {
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const&e){shrub::session.error=e.what();shrub::session.stop();}
         shrub::session.injecting=true;PlayLayer::loadFromCheckpoint(checkpoint);shrub::session.injecting=false;
         auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;
+        s.endApplied=false;s.pausedAtEnd=false;
         s.frame=m_gameState.m_currentProgress;
         auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
         s.cursor=static_cast<size_t>(it-s.replay.inputs.begin());
@@ -359,7 +219,7 @@ class $modify(ShrubPlay,PlayLayer) {
         s.probeCursor=size_t(sample-s.replay.probes.begin());
         if(s.mode==shrub::Mode::Record)s.replay.probes.erase(sample,s.replay.probes.end());
         if(s.mode==shrub::Mode::Record){
-            s.replay.inputs.erase(it,s.replay.inputs.end());
+            s.replay.inputs.erase(it,s.replay.inputs.end());s.dirty=true;s.replay.endTick=s.frame;s.endApplied=false;
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();return;}
         }
         // The game's checkpoint restores physics; reconstruct input holds separately.
@@ -379,7 +239,7 @@ class $modify(ShrubPlay,PlayLayer) {
         s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.endApplied=false;
         if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
         if(s.mode==shrub::Mode::Record && !s.replay.inputs.empty() && !(m_isPracticeMode && getLastCheckpoint())) {
-            try {shrub::save();s.replay.inputs.clear();}
+            try {shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
         if(Mod::get()->getSettingValue<bool>("safe-mode") ||
@@ -447,6 +307,7 @@ $on_mod(Loaded) {
         for(auto const& path:pending) {
             try {
                 auto result=precision::recoverJournal(path);shrub::session.replay=std::move(result.replay);
+                shrub::session.name="Recovered recording";shrub::session.savedPath.clear();shrub::session.dirty=true;
                 shrub::save();std::filesystem::remove(path);
                 log::info("Recovered MacroShrub recording; incomplete tail: {}",result.incompleteTail);
             }catch(std::exception const&e){log::warn("MacroShrub recovery: {}",e.what());}

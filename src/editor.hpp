@@ -2,80 +2,112 @@
 #include <charconv>
 #include "core/edit.hpp"
 namespace shrub {
-class Editor : public Popup {
+class Editor : public ActionPopup {
     precision::History history{session.replay};
-    TextInput *index=nullptr,*tick=nullptr,*player=nullptr,*buttonNumber=nullptr,*down=nullptr;
-    CCLabelBMFont* summary=nullptr;
-    CCMenu* timeline=nullptr;
-    TextInput *rangeEnd=nullptr,*shiftAmount=nullptr;
-    static uint64_t number(TextInput* input) {
-        auto const& text=input->getString(); uint64_t n=0;
-        auto [end,ec]=std::from_chars(text.data(),text.data()+text.size(),n);
-        if(ec!=std::errc{} || end!=text.data()+text.size()) throw std::runtime_error("Enter a whole non-negative number");
-        return n;
+    precision::Replay original=session.replay;
+    std::vector<precision::Input> clipboard;
+    size_t selected=0,rangeLast=0;
+    uint64_t windowStart=0,windowSize=240;
+    uint8_t player=0,button=0;bool down=true,rangeMode=false;
+    TextInput *frame=nullptr,*range=nullptr,*shift=nullptr;
+    CCNode* content=nullptr;
+    std::string message;
+    std::function<void()> onSaved;
+    static uint64_t number(TextInput* input){
+        auto text=input->getString();uint64_t n=0;auto [end,ec]=std::from_chars(text.data(),text.data()+text.size(),n);
+        if(ec!=std::errc{} || end!=text.data()+text.size())throw std::runtime_error("Enter a whole non-negative number");return n;
     }
-    TextInput* field(char const* caption,float x,float y,char const* initial) {
-        auto label=CCLabelBMFont::create(caption,"chatFont.fnt");label->setScale(.55f);
-        label->setPosition({x,y+23});m_mainLayer->addChild(label);
-        auto input=TextInput::create(58,caption);input->setFilter("0123456789");input->setString(initial);
-        input->setPosition({x,y});m_mainLayer->addChild(input);return input;
+    void btn(std::string const& s,float x,float y,float w,std::function<void()> fn,bool active=false,bool enabled=true){action(m_buttonMenu,s,x,y,w,std::move(fn),active,enabled);}
+    TextInput* field(float x,float y,float width,std::string const& hint,std::string const& initial){
+        auto f=TextInput::create(CCSize{width,25},hint,"chatFont.fnt");f->setCommonFilter(CommonFilter::Uint);f->setNumericMode(true);f->setString(initial);f->setPosition({x,y});content->addChild(f);return f;
     }
-    void control(char const* name,float x,float y,SEL_MenuHandler fn) {
-        auto b=CCMenuItemSpriteExtra::create(ButtonSprite::create(name),this,fn);
-        b->setScale(.55f);b->setPosition({x,y});m_buttonMenu->addChild(b);
+    void select(size_t index){
+        if(index>=history.value().inputs.size())return;
+        if(rangeMode){rangeLast=index;}else selected=rangeLast=index;
+        auto const&i=history.value().inputs[index];player=i.player;button=i.button;down=i.down;
+        if(i.tick<windowStart || i.tick-windowStart>windowSize)windowStart=i.tick>windowSize/2?i.tick-windowSize/2:0;
+        refresh(i.tick);
     }
-    void sync() {
+    std::pair<size_t,size_t> bounds(){auto last=number(range);if(!last)throw std::runtime_error("Input numbers start at 1");return std::minmax(selected,size_t(last-1));}
+    void commit(precision::Replay r,uint64_t at){history.commit(std::move(r));message="Draft changed - save a copy when ready";refresh(at);}
+    void saveCopy(){
+        auto value=history.value();if(value.inputs.empty())throw std::runtime_error("There are no inputs to save");
+        NameDialog::show("Save edited macro",session.name.empty()?defaultName():session.name+" edit",[self=Ref(this),value](std::string name){
+            auto path=precision::availablePath(directory(),name);precision::writeMacro(path,value);
+            session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;
+            self->original=value;if(self->onSaved)self->onSaved();self->message="Saved: "+session.name;self->refresh();
+        });
+    }
+    void drawTimeline(){
+        // Six stable lanes: player and button never share the same hit target.
+        char const* names[]={"P1 Jump","P1 Left","P1 Right","P2 Jump","P2 Left","P2 Right"};
         auto const& inputs=history.value().inputs;
-        summary->setString(fmt::format("{} inputs | P1 cyan / P2 orange | solid = down",inputs.size()).c_str());
-        timeline->removeAllChildren();
-        if(inputs.empty())return;
-        auto selected=std::min<size_t>(number(index),inputs.size()-1);
-        size_t begin=selected>16?selected-16:0,end=std::min(begin+32,inputs.size());
-        auto first=inputs[begin].tick,last=inputs[end-1].tick;
-        for(size_t n=begin;n<end;++n){
-            auto const&i=inputs[n];float x=30.f+320.f*float(i.tick-first)/float(std::max<uint64_t>(1,last-first));
-            auto c=i.player?ccColor4B{240,170,90,GLubyte(i.down?255:95)}:ccColor4B{90,210,230,GLubyte(i.down?255:95)};
-            auto marker=CCLayerColor::create(c,n==selected?9.f:6.f,16.f);
-            auto b=CCMenuItemSpriteExtra::create(marker,this,menu_selector(Editor::selectTimeline));
-            b->setTag(int(n));b->setPosition({x,i.player?205.f:230.f});timeline->addChild(b);
+        auto until=windowStart+windowSize;
+        for(int lane=0;lane<6;++lane){float y=220-lane*13;
+            textAt(content,names[lane],36,y,.35f,58);
+            auto line=CCLayerColor::create({65,76,91,255},332,1);line->setPosition({66,y});content->addChild(line);
         }
+        std::array<bool,6> held{};std::array<uint64_t,6> since{};
+        auto drawHold=[&](int lane,uint64_t from,uint64_t to){
+            from=std::max(from,windowStart);to=std::min(to,until);if(to<=from)return;
+            auto color=lane<3?ccColor4B{66,164,192,100}:ccColor4B{225,165,90,100};
+            auto bar=CCLayerColor::create(color,332.f*float(to-from)/windowSize,5);
+            bar->setPosition({66+332.f*float(from-windowStart)/windowSize,217.f-lane*13});content->addChild(bar);
+        };
+        size_t markers=0;
+        for(size_t n=0;n<inputs.size();++n){auto const&i=inputs[n];if(i.tick>until)break;int lane=i.player*3+i.button;
+            if(i.down){if(!held[lane])since[lane]=i.tick;held[lane]=true;}
+            else if(held[lane]){drawHold(lane,since[lane],i.tick);held[lane]=false;}
+            if(i.tick<windowStart)continue;
+            if(++markers>160)continue; // Zoom in to inspect dense sections; holds remain visible.
+            float x=66+332.f*float(i.tick-windowStart)/windowSize;
+            bool inRange=n>=std::min(selected,rangeLast) && n<=std::max(selected,rangeLast);
+            auto mark=CCLayerColor::create(inRange?ccColor4B{250,245,211,255}:i.player?ccColor4B{225,165,90,255}:ccColor4B{90,207,232,255},4,i.down?10:5);
+            auto item=action(m_buttonMenu,"",x,220-lane*13,10,[this,n]{select(n);},false,true,12);
+            static_cast<NineSlice*>(item->getNormalImage())->setOpacity(0);mark->setPosition({3,i.down?1.f:3.f});item->addChild(mark);
+        }
+        for(int lane=0;lane<6;++lane)if(held[lane])drawHold(lane,since[lane],until);
+        textAt(content,fmt::format("Frames {} - {}{}",windowStart,until,markers>160?" (zoom in for all inputs)":""),232,143,.4f,332);
     }
-    void selectTimeline(CCObject* sender) {
-        auto item=static_cast<CCNode*>(sender);index->setString(std::to_string(item->getTag()));select(nullptr);
+    void refresh(uint64_t at=UINT64_MAX){
+        if(at==UINT64_MAX)at=frame?number(frame):0;
+        content->removeAllChildren();clearActions();frame=range=shift=nullptr;
+        auto const& r=history.value();if(!r.inputs.empty()){selected=std::min(selected,r.inputs.size()-1);rangeLast=std::min(rangeLast,r.inputs.size()-1);}else selected=rangeLast=0;
+        setTitle("Input editor","bigFont.fnt",.5f);
+        drawTimeline();
+        btn("<",24,245,28,[this]{windowStart=windowStart>windowSize?windowStart-windowSize:0;refresh();});
+        btn(">",58,245,28,[this]{if(windowStart>UINT64_MAX-windowSize*2)throw std::runtime_error("End of timeline");windowStart+=windowSize;refresh();});
+        btn("Zoom +",115,245,72,[this]{windowSize=std::max<uint64_t>(8,windowSize/2);refresh();});
+        btn("Zoom -",194,245,72,[this]{windowSize=std::min<uint64_t>(1048576,windowSize*2);refresh();});
+        btn(rangeMode?"Range: on":"Range: off",283,245,94,[this]{rangeMode=!rangeMode;refresh();},rangeMode);
+        btn("Go",373,245,68,[this]{windowStart=number(frame);if(windowStart>UINT64_MAX-windowSize)throw std::runtime_error("Frame is too large");refresh();});
+        textAt(content,fmt::format("Input {} of {}",r.inputs.empty()?0:selected+1,r.inputs.size()),66,125,.45f,120);
+        btn("Prev",28,103,44,[this]{if(selected)select(selected-1);},false,selected>0);
+        btn("Next",80,103,48,[this]{select(selected+1);},false,selected+1<r.inputs.size());
+        textAt(content,"Frame",149,125,.43f,70);frame=field(149,103,78,"Frame",std::to_string(at));
+        btn(player?"Player 2":"Player 1",232,103,78,[this]{auto t=number(frame);player=!player;refresh(t);});
+        static char const* buttons[]={"Jump","Left","Right"};
+        btn(buttons[button],310,103,68,[this]{auto t=number(frame);button=(button+1)%3;refresh(t);});
+        btn(down?"Press":"Release",379,103,64,[this]{auto t=number(frame);down=!down;refresh(t);});
+        btn("Insert",45,72,72,[this]{auto r=history.value();auto at=number(frame);precision::Input i{at,player,button,down};auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),at,[](auto t,auto const&i){return t<i.tick;});selected=rangeLast=pos-r.inputs.begin();r.inputs.insert(pos,i);commit(std::move(r),at);});
+        btn("Replace",126,72,80,[this]{auto r=history.value();auto at=number(frame);r.inputs[selected]={at,player,button,down};std::stable_sort(r.inputs.begin(),r.inputs.end(),[](auto const&a,auto const&b){return a.tick<b.tick;});commit(std::move(r),at);},false,!r.inputs.empty());
+        textAt(content,"Through input",218,86,.35f,84);range=field(218,66,80,"Last input",std::to_string(rangeLast+1));
+        textAt(content,"Shift frames",304,86,.35f,78);shift=field(304,66,78,"Frames","1");
+        btn("-",367,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),true),number(frame));},false,!r.inputs.empty());
+        btn("+",400,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),false),number(frame));},false,!r.inputs.empty());
+        btn("Copy",37,36,58,[this]{auto [a,b]=bounds();clipboard=precision::copyRange(history.value(),a,b);message=fmt::format("Copied {} inputs. Set a frame, then Paste.",clipboard.size());refresh();},false,!r.inputs.empty());
+        btn("Paste",102,36,58,[this]{commit(precision::pasteRange(history.value(),clipboard,number(frame)),number(frame));},false,!clipboard.empty());
+        btn("Delete",168,36,62,[this]{auto [a,b]=bounds();commit(precision::eraseRange(history.value(),a,b),number(frame));},false,!r.inputs.empty());
+        btn("Undo",232,36,56,[this]{history.undo();refresh();},false,history.canUndo());
+        btn("Redo",294,36,56,[this]{history.redo();refresh();},false,history.canRedo());
+        btn("Save as",371,36,86,[this]{saveCopy();},true,!r.inputs.empty());
+        textAt(content,message.empty()?"Tap an input to inspect. Range selects consecutive inputs.":message,210,12,.39f,398);
     }
-    template<class F> void attempt(F f) {try{f();sync();}catch(std::exception const& e){alert(e.what());}}
-    precision::Input input() {
-        auto p=number(player), b=number(buttonNumber), d=number(down);
-        if(p<1||p>2||b<1||b>3||d>1) throw std::runtime_error("Player: 1-2, button: 1-3, down: 0 or 1");
-        return {number(tick),uint8_t(p-1),uint8_t(b-1),bool(d)};
+    void onClose(CCObject* sender) override {
+        if(history.value()==original){Popup::onClose(sender);return;}
+        createQuickPopup("Unsaved edits","Save a copy before closing, or discard these editor changes.","Keep editing","Discard",[self=Ref(this)](FLAlertLayer*,bool discard){if(discard)self->Popup::onClose(nullptr);});
     }
-    void select(CCObject*) {attempt([&]{
-        auto n=number(index);auto const& r=history.value();if(n>=r.inputs.size())throw std::runtime_error("Input index is out of range");
-        auto const& i=r.inputs[n];tick->setString(std::to_string(i.tick));player->setString(std::to_string(i.player+1));
-        buttonNumber->setString(std::to_string(i.button+1));down->setString(i.down?"1":"0");
-    });}
-    void insert(CCObject*) {attempt([&]{auto r=history.value();auto i=input();auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),i.tick,[](uint64_t t,auto const& e){return t<e.tick;});r.inputs.insert(pos,i);history.commit(std::move(r));});}
-    void replace(CCObject*) {attempt([&]{auto r=history.value();auto n=number(index);if(n>=r.inputs.size())throw std::runtime_error("Input index is out of range");r.inputs[n]=input();std::stable_sort(r.inputs.begin(),r.inputs.end(),[](auto const&a,auto const&b){return a.tick<b.tick;});history.commit(std::move(r));});}
-    void erase(CCObject*) {attempt([&]{auto r=history.value();auto n=number(index);if(n>=r.inputs.size())throw std::runtime_error("Input index is out of range");r.inputs.erase(r.inputs.begin()+n);history.commit(std::move(r));});}
-    void deleteRange(CCObject*) {attempt([&]{history.commit(precision::eraseRange(history.value(),number(index),number(rangeEnd)));});}
-    void earlier(CCObject*) {attempt([&]{history.commit(precision::shiftRange(history.value(),number(index),number(rangeEnd),number(shiftAmount),true));});}
-    void later(CCObject*) {attempt([&]{history.commit(precision::shiftRange(history.value(),number(index),number(rangeEnd),number(shiftAmount),false));});}
-    void undo(CCObject*) {history.undo();sync();}
-    void redo(CCObject*) {history.redo();sync();}
-    void apply(CCObject*) {attempt([&]{session.stop();session.replay=history.value();save();});}
 public:
-    static Editor* create() {auto p=new Editor;if(p->init(380,310)){p->autorelease();p->setup();return p;}delete p;return nullptr;}
-    void setup() {
-        setTitle("Input editor");
-        auto win=CCDirector::sharedDirector()->getWinSize();m_mainLayer->setScale(std::min({1.f,(win.width-20.f)/380.f,(win.height-20.f)/310.f}));
-        timeline=CCMenu::create();timeline->setPosition({0,0});m_mainLayer->addChild(timeline);
-        summary=CCLabelBMFont::create("","chatFont.fnt");summary->setScale(.5f);summary->setPosition({190,265});m_mainLayer->addChild(summary);
-        index=field("Index (0+)",40,125,"0");tick=field("Frame",115,125,"0");player=field("Player",190,125,"1");buttonNumber=field("Button",265,125,"1");down=field("Down",340,125,"1");
-        rangeEnd=field("Range end",65,165,"0");shiftAmount=field("Shift frames",160,165,"1");
-        control("-",230,165,menu_selector(Editor::earlier));control("+",275,165,menu_selector(Editor::later));control("Cut range",335,165,menu_selector(Editor::deleteRange));
-        control("Read",40,75,menu_selector(Editor::select));control("Insert",135,75,menu_selector(Editor::insert));
-        control("Replace",230,75,menu_selector(Editor::replace));control("Delete",330,75,menu_selector(Editor::erase));
-        control("Undo",65,35,menu_selector(Editor::undo));control("Redo",165,35,menu_selector(Editor::redo));control("Save copy",290,35,menu_selector(Editor::apply));sync();
-    }
+    static Editor* create(std::function<void()> saved={}){auto p=new Editor;p->onSaved=std::move(saved);if(p->init(420,290,"rounded.png"_spr)){p->autorelease();p->fit(420,290);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);if(!p->history.value().inputs.empty())p->select(0);else p->refresh(0);return p;}delete p;return nullptr;}
 };
 }

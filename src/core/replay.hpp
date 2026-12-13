@@ -174,8 +174,12 @@ public:
     explicit History(Replay r):current(std::move(r)) { validate(current); }
     Replay const& value() const { return current; }
     void commit(Replay r) {
+        if(r.inputs!=current.inputs)r.probes.clear();
+        if(!r.inputs.empty())r.endTick=std::max(r.endTick,r.inputs.back().tick);
         validate(r);redoStack.clear();makeRoom();undoStack.push_back(current);current=std::move(r);
     }
+    bool canUndo() const {return !undoStack.empty();}
+    bool canRedo() const {return !redoStack.empty();}
     bool undo() {
         if(undoStack.empty()) return false;
         redoStack.push_back(current); current=std::move(undoStack.back()); undoStack.pop_back(); return true;
