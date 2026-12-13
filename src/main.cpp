@@ -37,7 +37,7 @@ struct Session {
         journalPath.clear();journalClean=false;
     }
     void protect(PlayLayer* p) {
-        if (!p) return;
+        if (!p || !p->m_level) return;
         if (!protectedAttempt) {originalTest=p->m_isTestMode;progress=std::make_unique<ProgressSnapshot>(p->m_level);}
         protectedAttempt=true; p->m_isTestMode=true;
         if(!p->getChildByID("shrub-protected")) {
@@ -116,11 +116,13 @@ void controlPlay() {
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
             if(!cbf->getSettingValue<bool>("soft-toggle"))
                 throw std::runtime_error("CBF substep playback is not validated in this development build");
-        session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
+        if(session.mode==Mode::Record)save();
+        session.closeJournal();session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
 }
 void controlStop() {
+        bool releaseInputs=session.mode==Mode::Play || session.stepping || session.speed!=1.f;
         if(session.mode==Mode::Record) save();
-        session.stop(); if(auto p=PlayLayer::get()) {
+        session.stop(); if(auto p=PlayLayer::get();p && releaseInputs) {
             session.injecting=true;
             for(int b=1;b<=3;++b) {p->handleButton(false,b,true);p->handleButton(false,b,false);}
             session.injecting=false;
