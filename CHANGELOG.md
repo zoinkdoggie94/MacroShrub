@@ -1,3 +1,11 @@
+# v0.1.0-alpha.3
+
+- Named recording workflow and searchable, scrollable macro library with metadata, level filter, sorting, rename/copy/export, and recoverable Trash.
+- Compact Recorder/Library/Editor/Settings navigation with active macro and draft state.
+- Six input lanes with visible holds, timeline zoom/navigation, range copy/paste and shifts, undo/redo, named Save As, and unsaved-change protection.
+- Preserve old files, prevent overwrite, skip redundant saves, and validate cross-platform names.
+- Clear stale diagnostic probes on recording restart or input editing; restore checkpoint playback end state.
+
 # 0.1.0-alpha.2 — UI cleanup
 
 Removed in-level overlays. Added a focused home menu and separate library, file-management and tools pages. Bundled a minimal dark rounded UI theme. Existing recordings and progress protection are preserved.

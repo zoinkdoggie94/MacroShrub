@@ -48,7 +48,11 @@ struct Session {
         protectedAttempt=true; p->m_isTestMode=true;
 
     }
-    void stop() { closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
+    void stop() {
+        if(mode==Mode::Play)if(auto p=PlayLayer::get()){
+            injecting=true;for(int b=1;b<=3;++b){p->handleButton(false,b,true);p->handleButton(false,b,false);}injecting=false;
+        }
+        closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
 bool hitboxes=false;
@@ -90,7 +94,7 @@ void controlRecord(std::string name="") {
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
         if(session.mode==Mode::Record) {save();session.stop();return;}
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
-            if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("CBF substep recording is not validated in this development build");
+            if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("Disable CBF input processing before recording; this engine uses fixed physics steps");
         if(!session.replay.inputs.empty()) save();
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
         session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
@@ -113,7 +117,7 @@ void controlPlay() {
         // Substep support must be implemented before active CBF playback is enabled.
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
             if(!cbf->getSettingValue<bool>("soft-toggle"))
-                throw std::runtime_error("CBF substep playback is not validated in this development build");
+                throw std::runtime_error("Disable CBF input processing before playback; this engine uses fixed physics steps");
         if(session.mode==Mode::Record)save();
         session.closeJournal();session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
 }

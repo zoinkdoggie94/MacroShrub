@@ -5,6 +5,7 @@ struct LibraryEntry {
     std::string name,level,error;
     uint64_t levelID=0,hash=0,created=0,inputs=0,ticks=0;
     uint32_t tps=240;
+    std::filesystem::file_time_type modified;
 };
 class Manager : public ActionPopup {
     enum class Page {Recorder,Library,Settings};
@@ -13,11 +14,19 @@ class Manager : public ActionPopup {
     std::vector<size_t> visible;
     std::filesystem::path selected,trashed;
     std::string query,notice;
-    bool currentLevel=false,alphabetical=false;
+    bool currentLevel=Mod::get()->getSavedValue<bool>("library-level-filter",false),alphabetical=Mod::get()->getSavedValue<bool>("library-sort-name",false);
     CCNode* content=nullptr;
     ScrollLayer* list=nullptr;
     TextInput* searchBox=nullptr;
     float scroll=0;
+    void onClose(CCObject* sender) override {
+        if(list)scroll=list->getScrollFromTop();
+        if(searchBox)query=searchBox->getString();
+        Mod::get()->setSavedValue("library-selection",selected.filename().string());
+        Mod::get()->setSavedValue("library-level-filter",currentLevel);
+        Mod::get()->setSavedValue("library-sort-name",alphabetical);
+        Popup::onClose(sender);
+    }
     static std::string date(uint64_t stamp) {
         if(!stamp)return "Date unavailable";
         auto t=static_cast<std::time_t>(stamp);auto tm=std::localtime(&t);char buffer[32]{};
@@ -31,7 +40,7 @@ class Manager : public ActionPopup {
     void scan() {
         entries.clear();
         for(auto const& f:std::filesystem::directory_iterator(directory()))if(f.is_regular_file() && f.path().extension()==".shrub") {
-            LibraryEntry e;e.path=f.path();e.name=f.path().stem().string();
+            LibraryEntry e;e.path=f.path();e.name=f.path().stem().string();e.modified=f.last_write_time();
             try{auto r=precision::readMacro(e.path);e.level=r.levelName;e.levelID=r.level;e.hash=r.levelHash;e.created=r.createdUnix;e.inputs=r.inputs.size();e.ticks=precision::durationTicks(r);e.tps=r.ticksPerSecond;}
             catch(std::exception const& error){e.error=error.what();}
             entries.push_back(std::move(e));
@@ -39,7 +48,7 @@ class Manager : public ActionPopup {
         sort();
     }
     void sort(){std::stable_sort(entries.begin(),entries.end(),[&](auto const&a,auto const&b){
-        if(!alphabetical && a.created!=b.created)return a.created>b.created;
+        if(!alphabetical && a.modified!=b.modified)return a.modified>b.modified;
         return precision::folded(a.name)<precision::folded(b.name);
     });}
     LibraryEntry chosen() {
@@ -50,7 +59,7 @@ class Manager : public ActionPopup {
     void namedSave() {
         if(session.replay.inputs.empty())throw std::runtime_error("Record some inputs before saving");
         NameDialog::show("Save recording",session.name.empty()?defaultName():session.name,[self=Ref(this)](std::string name){
-            session.name=name;save(true);self->notice="Saved: "+session.name;self->selected=session.savedPath;self->scan();self->refresh();
+            session.name=name;if(session.mode==Mode::Record)session.recordingName=name;save(true);self->notice="Saved: "+session.name;self->selected=session.savedPath;self->scan();self->refresh();
         });
     }
     void startRecording() {
@@ -128,17 +137,17 @@ class Manager : public ActionPopup {
         if(!content)return;
         list=nullptr;searchBox=nullptr;content->removeAllChildren();clearActions();
         setTitle("MacroShrub","bigFont.fnt",.55f);
-        btn("Recorder",74,234,112,[this]{page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
-        btn("Library",194,234,112,[this]{page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
-        btn("Editor",306,234,96,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
-        btn("...",384,234,40,[this]{page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
+        btn("Recorder",65,234,94,[this]{page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
+        btn("Library",167,234,94,[this]{page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
+        btn("Editor",267,234,90,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
+        btn("Settings",363,234,84,[this]{page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
         if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else settings();
         label(notice.empty()?(session.protectedAttempt?"Protected attempt - legitimate progress is disabled":"No gameplay overlay - controls stay in this menu"):notice,210,15,.43f,386);
     }
     void recorder() {
         label(session.name.empty()?"No recording selected":session.name,210,200,.8f,378);
         auto const&r=session.replay;
-        label(fmt::format("{}  |  {}  |  {} inputs",r.levelName.empty()?"Open a level to record":r.levelName,duration(precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()),210,179,.48f);
+        label(fmt::format("{}  |  {}  |  {} inputs",r.levelName.empty()?"Open a level to record":r.levelName,duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()),210,179,.48f);
         auto status=session.mode==Mode::Record?"RECORDING":session.mode==Mode::Play?"PLAYBACK":session.dirty?"UNSAVED DRAFT":session.savedPath.empty()?"READY":"SAVED";
         label(fmt::format("{}  /  {}x  /  {}",status,session.speed,session.stepping?"frame stepping":"normal stepping"),210,159,.47f);
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
@@ -201,6 +210,6 @@ class Manager : public ActionPopup {
         label("Keyboard shortcuts are in Geode's MacroShrub settings.",210,34,.42f);
     }
 public:
-    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);p->selected=session.savedPath;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}return p;}delete p;return nullptr;}
+    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);p->selected=session.savedPath.empty()?directory()/std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename():session.savedPath;try{p->scan();p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}return p;}delete p;return nullptr;}
 };
 }

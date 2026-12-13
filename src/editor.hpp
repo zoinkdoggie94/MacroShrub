@@ -24,7 +24,7 @@ class Editor : public ActionPopup {
     void select(size_t index){
         if(index>=history.value().inputs.size())return;
         if(rangeMode){rangeLast=index;}else selected=rangeLast=index;
-        auto const&i=history.value().inputs[index];player=i.player;button=i.button;down=i.down;
+        auto const&i=history.value().inputs[selected];player=i.player;button=i.button;down=i.down;
         if(i.tick<windowStart || i.tick-windowStart>windowSize)windowStart=i.tick>windowSize/2?i.tick-windowSize/2:0;
         refresh(i.tick);
     }
@@ -90,7 +90,7 @@ class Editor : public ActionPopup {
         btn(buttons[button],310,103,68,[this]{auto t=number(frame);button=(button+1)%3;refresh(t);});
         btn(down?"Press":"Release",379,103,64,[this]{auto t=number(frame);down=!down;refresh(t);});
         btn("Insert",45,72,72,[this]{auto r=history.value();auto at=number(frame);precision::Input i{at,player,button,down};auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),at,[](auto t,auto const&i){return t<i.tick;});selected=rangeLast=pos-r.inputs.begin();r.inputs.insert(pos,i);commit(std::move(r),at);});
-        btn("Replace",126,72,80,[this]{auto r=history.value();auto at=number(frame);r.inputs[selected]={at,player,button,down};std::stable_sort(r.inputs.begin(),r.inputs.end(),[](auto const&a,auto const&b){return a.tick<b.tick;});commit(std::move(r),at);},false,!r.inputs.empty());
+        btn("Replace",126,72,80,[this]{auto r=history.value();auto at=number(frame);r.inputs.erase(r.inputs.begin()+selected);auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),at,[](auto t,auto const&i){return t<i.tick;});selected=rangeLast=pos-r.inputs.begin();r.inputs.insert(pos,{at,player,button,down});commit(std::move(r),at);},false,!r.inputs.empty());
         textAt(content,"Through input",218,86,.35f,84);range=field(218,66,80,"Last input",std::to_string(rangeLast+1));
         textAt(content,"Shift frames",304,86,.35f,78);shift=field(304,66,78,"Frames","1");
         btn("-",367,72,28,[this]{auto [a,b]=bounds();commit(precision::shiftRange(history.value(),a,b,number(shift),true),number(frame));},false,!r.inputs.empty());

@@ -27,12 +27,15 @@ process; copying a dylib into the app is not a supported installation procedure.
 Back up saves before any development-runtime testing. No hardware-tested install
 instructions can be given until that acceptance test has actually been performed.
 
-Open a level and pause, then choose **Macros**. Record starts from the beginning and
-saves existing input data first. Stop saves the recording. Play rejects a different
-level ID. Saved copies receive new filenames; Trash moves files to a recovery folder.
-Import/export uses the platform file picker and reports unsupported picker errors.
-The editor's input indexes begin at zero; players are 1/2 and buttons 1/2/3 are
-jump/left/right. Saving editor changes creates another copy.
+Open a level and pause, then choose **Macros**.
+
+1. **Recorder → New recording:** enter a name, then resume the level. Recording starts from the beginning. Earlier takes are preserved.
+2. Pause and choose **Save & stop**. The recording appears in **Library** under its name. **Name / Save copy** gives the current recording another name without replacing the original.
+3. **Library:** search by name or level, filter to this level, or sort by name/date. Tap a row, then **Load & play**, and resume the level.
+4. **Editor:** inspect jump/left/right inputs in separate P1/P2 lanes. Tap a marker or use Prev/Next, edit its frame/player/button/state, then Replace. Range mode selects consecutive inputs; Copy/Paste and timing shifts operate on the selected range. Input numbers start at 1. Save As creates a new named recording.
+5. **Settings:** playback end behavior, hitboxes, progression protection, replay diagnostics, export, and restoring Trash. Desktop shortcuts are configured in Geode's settings for MacroShrub.
+
+Freeze and Queue one frame work through the pause panel: queue a step, close menus, and resume. Timeline Go/Zoom navigate recorded inputs; they do not seek game physics. Native and strict input-only GDR JSON imports use the platform file picker. Imported data is validated before replacing the current draft.
 
 Portable tests:
 
@@ -52,8 +55,6 @@ publish without acceptance evidence for the exact artifact. No such evidence exi
 
 ## UI update
 
-MacroShrub adds no buttons or labels during gameplay. Open **Macros** from the pause
-menu for **Record**, **Play**, and **Saved macros**. Stop an active recording with
-**Save & stop**. File operations are under **Saved macros → Manage**; editing, speed,
-frame stepping, export and diagnostics are under **Tools**. Progress protection
-status is visible only inside the popup. Other mods retain control of their overlays.
+No MacroShrub buttons or labels appear during gameplay. The pause-menu panel has Recorder, Library, Editor, and Settings. Progress-protection status stays inside the panel. Other mods retain control of their overlays.
+
+Saved macros from earlier builds remain readable, including timestamp filenames. Select any older recording in Library and use Rename to give it a readable name. Names are checked for cross-platform filename safety; duplicate saves receive numbered suffixes. Trash is recoverable through Settings.

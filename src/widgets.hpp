@@ -10,6 +10,7 @@ class ActionPopup : public Popup {
     void dispatch(CCObject* sender) {
         auto index=static_cast<CCNode*>(sender)->getTag();
         if(index<0 || size_t(index)>=actions.size())return;
+        auto keepAlive=Ref(this);auto keepSender=Ref(sender);
         auto action=actions[index]; // The action may rebuild the view.
         try{action();}catch(std::exception const& e){alert(e.what());}
     }
