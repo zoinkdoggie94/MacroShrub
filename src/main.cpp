@@ -76,7 +76,7 @@ void clearVisualTools(PlayLayer* p){
     if(showForecast||Mod::get()->getSettingValue<bool>("live-forecast"))Mod::get()->setSettingValue<bool>("live-forecast",false);
     if(hitboxes||Mod::get()->getSettingValue<bool>("hitboxes"))Mod::get()->setSettingValue<bool>("hitboxes",false);
     showForecast=false;hitboxes=false;
-    if(p){forecast.update(p,false);p->updateDebugDrawSettings();}else forecast.clear();
+    if(p)forecast.update(p,false);else forecast.clear(); // The hitbox setting listener refreshes debug drawing when needed.
 }
 bool option(char const* key){return Mod::get()->getSettingValue<bool>(key);}
 bool secretMode(){return Mod::get()->getSettingValue<bool>("secret-mode");}
