@@ -8,7 +8,7 @@
   },
   "id": "zoinkdoggie94.macroshrub",
   "name": "MacroShrub",
-  "version": "v0.1.0-alpha.10",
+  "version": "v0.1.0-alpha.11",
   "developer": "zoinkdoggie94",
   "description": "Standalone replay tools",
   "settings": {
@@ -133,6 +133,18 @@
       "name": "Gameplay indicator",
       "default": true,
       "description": "Show recording/playback progress during gameplay."
+    },
+    "timing-compatibility": {
+      "type": "bool",
+      "name": "Automatic timing compatibility",
+      "description": "Temporarily use vanilla whole-frame input during macro sessions, restoring prior CBS/CBF settings afterward.",
+      "default": true
+    },
+    "mobile-shortcuts": {
+      "type": "bool",
+      "name": "Pause shortcuts",
+      "description": "Show optional Record / Stop and Step shortcuts on the pause menu. Hidden in Secret Mode.",
+      "default": false
     }
   },
   "resources": {

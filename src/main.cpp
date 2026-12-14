@@ -43,6 +43,9 @@ struct Session {
     std::unique_ptr<precision::Journal> journal;
     std::filesystem::path journalPath;
     bool journalClean=false;
+    bool timingScoped=false,originalCBS=false,restoreCBF=false;
+    PlayLayer* timingLayer=nullptr;
+    void restoreTiming(){if(timingScoped&&timingLayer==PlayLayer::get()&&timingLayer)timingLayer->m_clickBetweenSteps=originalCBS;if(restoreCBF)if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))cbf->setSettingValue<bool>("soft-toggle",false);timingScoped=restoreCBF=false;timingLayer=nullptr;}
     precision::AutoSearch search;
     bool autoResetPending=false;
     std::chrono::steady_clock::time_point trialStarted{};
@@ -63,7 +66,7 @@ struct Session {
         if(mode==Mode::Play||mode==Mode::Auto)if(auto p=PlayLayer::get()){
             injecting=true;for(int b=1;b<=3;++b){p->handleButton(false,b,true);p->handleButton(false,b,false);}injecting=false;
         }
-        closeJournal();search.stop();autoResetPending=false;replayArmed=false;mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
+        closeJournal();restoreTiming();search.stop();autoResetPending=false;replayArmed=false;mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
 bool hitboxes=false,stopOnDesync=false,showForecast=false,managerOpen=false;
@@ -112,13 +115,22 @@ void load(std::filesystem::path const& path) {
     session.stop();session.replay=std::move(replay);session.name=path.stem().string();session.savedPath=path;session.dirty=false;
     session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;session.hasMismatch=false;rememberMacro();
 }
+void prepareTiming(PlayLayer* p){
+    if(!p)return;
+    auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");
+    bool cbfActive=cbf&&!cbf->getSettingValue<bool>("soft-toggle");
+    bool cbsActive=p->m_clickBetweenSteps;
+    if((cbfActive||cbsActive)&&!option("timing-compatibility"))throw std::runtime_error("Disable Click Between Steps / CBF or enable automatic compatibility in Preferences");
+    if(!session.timingScoped){session.timingLayer=p;session.originalCBS=cbsActive;session.timingScoped=true;}
+    if(cbfActive){cbf->setSettingValue<bool>("soft-toggle",true);session.restoreCBF=true;}
+    p->m_clickBetweenSteps=false;
+}
 void controlRecord(std::string name="") {
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
         if(session.mode==Mode::Record) {save();session.stop();return;}
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop playback or Auto Macro before recording");
-        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
-            if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("Disable CBF input processing before recording; this engine uses fixed physics steps");
         if(session.dirty && !session.replay.inputs.empty()) save();
+        prepareTiming(p);
         session.replay={240,static_cast<uint64_t>(p->m_level->m_levelID.value()),{}};
         session.replay.levelHash=precision::levelFingerprint(p->m_level->m_levelString);
         session.replay.levelName=p->m_level->m_levelName.c_str();
@@ -138,12 +150,9 @@ void controlPlay() {
             throw std::runtime_error("Level contents differ from the recording");
         if(!session.replay.levelHash && !session.replay.level)
             throw std::runtime_error("This older/imported local replay lacks a level fingerprint");
-        // Substep support must be implemented before active CBF playback is enabled.
-        if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
-            if(!cbf->getSettingValue<bool>("soft-toggle"))
-                throw std::runtime_error("Disable CBF input processing before playback; this engine uses fixed physics steps");
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
         if(session.dirty)save();
+        prepareTiming(p);
         session.closeJournal();session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
         session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play;session.replayArmed=true;session.hasMismatch=false; p->resetLevelFromStart(); protectIfRequested(p);
 }
@@ -166,8 +175,8 @@ void controlAuto(){
     auto p=PlayLayer::get();if(!p||!p->m_level)throw std::runtime_error("Open a level first");
     if(session.mode!=Mode::Idle||capture.active())throw std::runtime_error("Stop the current session first");
     if(p->m_level->isPlatformer()||p->m_isPracticeMode)throw std::runtime_error("Auto Macro currently supports normal classic levels only");
-    if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))if(!cbf->getSettingValue<bool>("soft-toggle"))throw std::runtime_error("Disable CBF before experimental search");
     if(session.dirty&&!session.replay.inputs.empty())save();
+    prepareTiming(p);
     session.search.start(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));session.mode=Mode::Auto;session.error.clear();session.speed=1.f;session.stepping=false;session.replayArmed=false;
     session.protect(p);p->resetLevelFromStart();if(session.search.attempts()==0&&session.search.active){session.search.next();session.trialStarted=std::chrono::steady_clock::now();}
 }
@@ -215,6 +224,7 @@ class PauseAccess : public CCLayer {
     void sync(float) {
         if(auto p=getParent())if(auto menu=typeinfo_cast<CCMenu*>(p->getChildByID("macroshrub-pause-menu"))){
             menu->setVisible(!secretMode());menu->setEnabled(!secretMode());
+            if(auto quick=menu->getChildByID("macroshrub-shortcuts"))quick->setVisible(option("mobile-shortcuts")&&!secretMode());
         }
     }
 public:
@@ -252,9 +262,14 @@ class $modify(ShrubPause,PauseLayer) {
         shrub::textAt(background,"Macros",38,13,.64f,68,{239,244,250});
         auto item=CCMenuItemSpriteExtra::create(background,this,menu_selector(ShrubPause::open));
         item->setPosition({55,25});menu->addChild(item);addChild(menu);
+        auto quick=CCMenu::create();quick->setID("macroshrub-shortcuts");quick->setPosition({0,0});menu->addChild(quick);quick->setVisible(shrub::option("mobile-shortcuts")&&!shrub::secretMode());
+        auto make=[&](char const* title,float x,SEL_MenuHandler callback){auto bg=NineSlice::create("rounded.png"_spr);bg->setContentSize({76,24});bg->setColor({40,43,49});shrub::textAt(bg,title,38,12,.55f,70);auto button=CCMenuItemSpriteExtra::create(bg,this,callback);button->setPosition({x,25});quick->addChild(button);};
+        make("Rec / Stop",136,menu_selector(ShrubPause::quickRecord));make("Step",217,menu_selector(ShrubPause::quickStep));
         menu->setVisible(!shrub::secretMode());menu->setEnabled(!shrub::secretMode());
         if(auto gesture=shrub::PauseAccess::create()){gesture->setID("macroshrub-pause-access");addChild(gesture);}
     }
+    void quickRecord(CCObject*){if(shrub::secretMode()||!shrub::option("mobile-shortcuts"))return;try{if(shrub::session.mode==shrub::Mode::Idle)shrub::controlRecord();else shrub::controlStop();}catch(std::exception const&e){shrub::alert(e.what());}}
+    void quickStep(CCObject*){if(shrub::secretMode()||!shrub::option("mobile-shortcuts"))return;auto& s=shrub::session;if(s.mode==shrub::Mode::Auto)return;s.stepping=true;s.pendingSteps=1;shrub::protectIfRequested(PlayLayer::get());}
     void open(CCObject*) { if(!shrub::secretMode()&&!shrub::managerOpen)if(auto popup=shrub::Manager::create()) popup->show(); }
 };
 class $modify(ShrubGame,GJBaseGameLayer) {
@@ -342,7 +357,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 s.endApplied=true;
                 if(shrub::endBehavior!="Hold")for(int b=1;b<=3;++b){GJBaseGameLayer::handleButton(false,b,true);GJBaseGameLayer::handleButton(false,b,false);}
                 if(shrub::endBehavior=="Pause"){s.stepping=true;s.pendingSteps=0;s.pausedAtEnd=true;}
-                else if(shrub::endBehavior=="Release"){s.mode=shrub::Mode::Idle;if(!shrub::option("auto-replay"))s.replayArmed=false;}
+                else if(shrub::endBehavior=="Release"){s.mode=shrub::Mode::Idle;if(!shrub::option("auto-replay")){s.replayArmed=false;s.restoreTiming();}}
             }
             s.injecting=false;
             if(shrub::stopOnDesync && s.lateInputs){s.error=s.firstMismatch;s.stop();}
@@ -397,14 +412,14 @@ class $modify(ShrubPlay,PlayLayer) {
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
         if(s.mode==shrub::Mode::Auto)s.protect(this);else shrub::protectIfRequested(this,s.mode!=shrub::Mode::Idle || shrub::showForecast || shrub::hitboxes || s.stepping || s.speed!=1.f);
-        s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;
+        s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;if(s.timingScoped)m_clickBetweenSteps=false;
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
         if(s.protectedAttempt) m_isTestMode=true;
     }
     void destroyPlayer(PlayerObject* player,GameObject* object) {
         auto& s=shrub::session;
-        if(s.mode==shrub::Mode::Auto && player==m_player1)s.search.observeFailure(uint64_t(m_gameState.m_currentProgress));
+        if(s.mode==shrub::Mode::Auto)s.search.observeFailure(uint64_t(m_gameState.m_currentProgress));
         if(s.protectedAttempt)m_isTestMode=true;
         PlayLayer::destroyPlayer(player,object);s.restoreProgress();
     }

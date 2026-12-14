@@ -228,6 +228,7 @@ class Manager : public ActionPopup {
         if(session.mode==Mode::Auto)hint(fmt::format("Attempt {} / {}  |  Best frame {}",session.search.attempts(),precision::AutoSearch::limit,session.search.furthest()),210,66);
         else if(session.mode==Mode::Play)hint(fmt::format("{} / {} inputs",session.cursor,r.inputs.size()),210,66);
         else if(session.mode==Mode::Record)hint("Resume the level to record. Pause to save.",210,66);
+        else if(auto recovered=Mod::get()->getSavedValue<int>("recovery-count",0);recovered>0)link(fmt::format("{} recovered recording(s) - view macros",recovered),210,66,360,[this]{Mod::get()->setSavedValue("recovery-count",0);openPage(Page::Library);});
         auto line=CCLayerColor::create({48,52,62,255},372,1);line->setPosition({24,48});content->addChild(line);
         action(m_buttonMenu,"Edit",70,30,88,[this]{if(auto editor=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))editor->show();},false,idle&&has,26);
         link("Video",163,30,88,[this]{openPage(Page::Capture);});
@@ -393,7 +394,8 @@ class Manager : public ActionPopup {
         pref("remember-macro","Remember macro",308,130);
         pref("smart-autosave","Smart autosave",112,94);
         pref("gameplay-indicator","Gameplay indicator",308,94);
-        btn("Back",210,48,188,[this]{openPage(Page::Settings);});
+        pref("timing-compatibility","Timing compatibility",112,58);
+        pref("mobile-shortcuts","Pause shortcuts",308,58);
     }
     void advancedSettings(){
         section("Advanced settings",210,203);
@@ -401,7 +403,7 @@ class Manager : public ActionPopup {
         btn(hitboxes?"Hitboxes: on":"Hitboxes: off",308,169,188,[this]{Mod::get()->setSettingValue<bool>("hitboxes",!hitboxes);refresh();},hitboxes);
         btn(stopOnDesync?"Stop on desync: on":"Stop on desync: off",112,132,188,[this]{Mod::get()->setSettingValue<bool>("stop-on-desync",!stopOnDesync);refresh();},stopOnDesync);
         btn("Replay diagnostics",308,132,188,[this]{auto message=fmt::format("Timing misses: {}\\nPosition mismatches: {}\\n{}\\n{}",session.lateInputs,session.positionMismatches,session.firstMismatch.empty()?"No divergence detected":session.firstMismatch,session.error.empty()?"No reported errors":session.error);if(session.hasMismatch&&session.mode==Mode::Idle&&!session.replay.inputs.empty()){createQuickPopup("Replay diagnostics",message,"Close","Inspect input",[self=Ref(this)](FLAlertLayer*,bool yes){if(yes)if(auto editor=Editor::create([self]{self->refresh();},session.firstMismatchTick))editor->show();});}else alert(message);});
-        btn("Compatibility",112,95,188,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback.":"Standalone CBF is not loaded. Timing-changing mods may still conflict.");});
+        btn("Compatibility",112,95,188,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(std::string(cbf?"Standalone CBF is installed. ":"Standalone CBF is not installed. ")+"Timing compatibility temporarily disables CBS and CBF for whole-frame sessions. Native substep replay is not supported. Other timing mods may conflict.");});
         btn("Export current macro",308,95,188,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
         btn("Back",210,52,188,[this]{openPage(Page::Settings);});
     }
