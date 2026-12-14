@@ -12,6 +12,7 @@
 #include "core/storage.hpp"
 #include "core/edit.hpp"
 #include "core/ui_policy.hpp"
+#include "core/auto_search.hpp"
 #include <Geode/ui/ScrollLayer.hpp>
 #include <ctime>
 #include <fstream>
@@ -22,12 +23,13 @@ using namespace geode::prelude;
 #include "capture.hpp"
 #include "forecast.hpp"
 namespace shrub {
-enum class Mode { Idle, Record, Play };
+enum class Mode { Idle, Record, Play, Auto };
 struct Session {
     Mode mode=Mode::Idle;
     precision::Replay replay;
     size_t cursor=0,probeCursor=0;
-    uint64_t lateInputs=0,positionMismatches=0;
+    uint64_t lateInputs=0,positionMismatches=0,firstMismatchTick=0;
+    bool hasMismatch=false,replayArmed=false;
     bool endApplied=false,pausedAtEnd=false;
     bool injecting=false, protectedAttempt=false, originalTest=false;
     uint64_t frame=0;
@@ -39,6 +41,9 @@ struct Session {
     std::unique_ptr<precision::Journal> journal;
     std::filesystem::path journalPath;
     bool journalClean=false;
+    precision::AutoSearch search;
+    bool autoResetPending=false;
+    std::chrono::steady_clock::time_point trialStarted{};
     std::unique_ptr<ProgressSnapshot> progress;
     void restoreProgress() {if(protectedAttempt && progress)progress->restore();}
     void closeJournal() {
@@ -53,13 +58,14 @@ struct Session {
 
     }
     void stop() {
-        if(mode==Mode::Play)if(auto p=PlayLayer::get()){
+        if(mode==Mode::Play||mode==Mode::Auto)if(auto p=PlayLayer::get()){
             injecting=true;for(int b=1;b<=3;++b){p->handleButton(false,b,true);p->handleButton(false,b,false);}injecting=false;
         }
-        closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
+        closeJournal();search.stop();autoResetPending=false;replayArmed=false;mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
 bool hitboxes=false,stopOnDesync=false,showForecast=false,managerOpen=false;
+bool option(char const* key){return Mod::get()->getSettingValue<bool>(key);}
 bool secretMode(){return Mod::get()->getSettingValue<bool>("secret-mode");}
 bool safeRequested(bool assisted){return precision::wantsProtection(Mod::get()->getSettingValue<bool>("safe-mode"),Mod::get()->getSettingValue<bool>("auto-safe-mode"),assisted);}
 void protectIfRequested(PlayLayer* p,bool assisted=true){if(safeRequested(assisted))session.protect(p);}
@@ -82,11 +88,13 @@ void startJournal() {
     if(!oldPath.empty()){std::error_code ec;std::filesystem::remove(oldPath,ec);}
     session.journalPath=path;session.journalClean=session.replay.inputs.empty();
 }
+std::string levelKey(precision::Replay const& replay){return "last-macro:"+std::to_string(replay.level)+":"+std::to_string(replay.levelHash);}
+void rememberMacro(){if(!session.savedPath.empty())Mod::get()->setSavedValue(levelKey(session.replay),session.savedPath.filename().string());}
 std::string defaultName() {
     auto p=PlayLayer::get();auto name=p?std::string(p->m_level->m_levelName.c_str()):session.replay.levelName.empty()?"Recording":session.replay.levelName;
     for(auto& c:name)if(static_cast<unsigned char>(c)<32 || std::string_view("/\\:*?\"<>|").find(c)!=std::string_view::npos)c='-';
     name=name.substr(0,45);
-    try{return precision::macroName(name)+" - Take";}catch(...){return "Recording - Take";}
+    try{auto base=precision::macroName(name)+" - Take ";for(unsigned n=1;n<100000;++n)if(!precision::nameExists(directory(),base+std::to_string(n)))return base+std::to_string(n);return base+std::to_string(std::time(nullptr));}catch(...){return "Recording - Take";}
 }
 void save(bool copy=false) {
     if(session.mode==Mode::Record){session.dirty|=session.replay.endTick!=session.frame;session.replay.endTick=session.frame;}
@@ -94,18 +102,18 @@ void save(bool copy=false) {
     if(session.replay.inputs.empty()){session.journalClean=true;return;}
     auto path=precision::availablePath(directory(),session.mode==Mode::Record && !session.recordingName.empty()?session.recordingName:session.name.empty()?defaultName():session.name);
     precision::writeMacro(path,session.replay);
-    session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.journalClean=true;
+    session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.journalClean=true;rememberMacro();
 }
 void load(std::filesystem::path const& path) {
     auto replay=precision::readMacro(path);
     if(session.dirty && !session.replay.inputs.empty())save();
     session.stop();session.replay=std::move(replay);session.name=path.stem().string();session.savedPath=path;session.dirty=false;
-    session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
+    session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;session.hasMismatch=false;rememberMacro();
 }
 void controlRecord(std::string name="") {
         auto p=PlayLayer::get(); if(!p) throw std::runtime_error("Open a level first");
         if(session.mode==Mode::Record) {save();session.stop();return;}
-        if(session.mode==Mode::Play)throw std::runtime_error("Stop playback before recording");
+        if(session.mode!=Mode::Idle)throw std::runtime_error("Stop playback or Auto Macro before recording");
         if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))
             if(!cbf->getSettingValue<bool>("soft-toggle")) throw std::runtime_error("Disable CBF input processing before recording; this engine uses fixed physics steps");
         if(session.dirty && !session.replay.inputs.empty()) save();
@@ -135,7 +143,7 @@ void controlPlay() {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
         if(session.dirty)save();
         session.closeJournal();session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
-        session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play; p->resetLevelFromStart(); protectIfRequested(p);
+        session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play;session.replayArmed=true;session.hasMismatch=false; p->resetLevelFromStart(); protectIfRequested(p);
 }
 void controlBranch(std::string name) {
     auto p=PlayLayer::get();
@@ -152,9 +160,18 @@ void controlBranch(std::string name) {
     session.dirty=true;session.mode=Mode::Record;session.endApplied=false;session.pausedAtEnd=false;session.stepping=false;session.pendingSteps=0;session.speed=1.f;
     try{startJournal();}catch(...){session.stop();throw;}
 }
+void controlAuto(){
+    auto p=PlayLayer::get();if(!p||!p->m_level)throw std::runtime_error("Open a level first");
+    if(session.mode!=Mode::Idle||capture.active())throw std::runtime_error("Stop the current session first");
+    if(p->m_level->isPlatformer()||p->m_isPracticeMode)throw std::runtime_error("Auto Macro currently supports normal classic levels only");
+    if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))if(!cbf->getSettingValue<bool>("soft-toggle"))throw std::runtime_error("Disable CBF before experimental search");
+    if(session.dirty&&!session.replay.inputs.empty())save();
+    session.search.start(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));session.mode=Mode::Auto;session.error.clear();session.speed=1.f;session.stepping=false;session.replayArmed=false;
+    session.protect(p);p->resetLevelFromStart();
+}
 void controlStop() {
         capture.finish();
-        bool releaseInputs=session.mode==Mode::Play || session.stepping || session.speed!=1.f;
+        bool releaseInputs=session.stepping || session.speed!=1.f;
         if(session.mode==Mode::Record) save();
         session.stop(); if(auto p=PlayLayer::get();p && releaseInputs) {
             session.injecting=true;
@@ -235,6 +252,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         }
         GJBaseGameLayer::update(dt);
         if(auto p=PlayLayer::get();p && static_cast<GJBaseGameLayer*>(p)==this){
+            if(s.mode==shrub::Mode::Auto&&s.autoResetPending){s.autoResetPending=false;p->resetLevelFromStart();return;}
             if(shrub::showForecast && !s.protectedAttempt)shrub::protectIfRequested(p);
             shrub::forecast.update(p,shrub::showForecast && !shrub::capture.active());
             if(shrub::capture.active()){
@@ -245,7 +263,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
     }
     void handleButton(bool down,int button,bool player1) {
         auto& s=shrub::session;
-        if(s.mode==shrub::Mode::Play && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this)) return;
+        if((s.mode==shrub::Mode::Auto || (s.mode==shrub::Mode::Play && shrub::option("ignore-inputs"))) && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this)) return;
         if(s.mode==shrub::Mode::Record && !s.injecting && static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && button>=1 && button<=3) {
             if(s.replay.inputs.size()<65536) {
                 precision::Input input{m_gameState.m_currentProgress,uint8_t(!player1),uint8_t(button-1),down};
@@ -265,6 +283,11 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Idle || static_cast<GJBaseGameLayer*>(PlayLayer::get())!=static_cast<GJBaseGameLayer*>(this)) return;
         auto frame=m_gameState.m_currentProgress;
+        if(s.mode==shrub::Mode::Auto){
+            if(s.search.failed||!m_player1||m_player1->m_isDead)return;
+            if(frame>=precision::AutoSearch::maxTick || std::chrono::steady_clock::now()-s.trialStarted>std::chrono::minutes(4)){s.search.observeFailure(frame);s.autoResetPending=true;return;}
+            s.frame=frame;s.injecting=true;s.search.advance(frame,[this](precision::Input const&i){GJBaseGameLayer::handleButton(i.down,i.button+1,i.player==0);});s.injecting=false;return;
+        }
         if(frame<s.frame){s.stop();s.error="Simulation clock rewound without checkpoint restoration";return;}
         s.frame=frame;
         if(m_player1) {
@@ -278,6 +301,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 bool p2=std::abs(b.x-sample.x2)>.5f || std::abs(b.y-sample.y2)>.5f;
                 if(sample.tick!=s.frame || p1 || p2){
                     ++s.positionMismatches;
+                    if(!s.hasMismatch){s.hasMismatch=true;s.firstMismatchTick=sample.tick;}
                     if(s.firstMismatch.empty())s.firstMismatch=fmt::format("First position mismatch at frame {} ({})",sample.tick,sample.tick!=s.frame?"sample skipped":p1&&p2?"P1 and P2":p1?"P1":"P2");
                 }
             }
@@ -288,7 +312,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             s.injecting=true;
             while(s.cursor<s.replay.inputs.size() && s.replay.inputs[s.cursor].tick<=s.frame) {
                 auto const& i=s.replay.inputs[s.cursor++];
-                if(i.tick<s.frame){++s.lateInputs;if(s.firstMismatch.empty())s.firstMismatch=fmt::format("First late input: frame {} played at {} (P{})",i.tick,s.frame,int(i.player)+1);}
+                if(i.tick<s.frame){++s.lateInputs;if(!s.hasMismatch){s.hasMismatch=true;s.firstMismatchTick=i.tick;}if(s.firstMismatch.empty())s.firstMismatch=fmt::format("First late input: frame {} played at {} (P{})",i.tick,s.frame,int(i.player)+1);}
                 GJBaseGameLayer::handleButton(i.down,i.button+1,i.player==0);
             }
             auto end=s.replay.endTick;
@@ -297,7 +321,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
                 s.endApplied=true;
                 if(shrub::endBehavior!="Hold")for(int b=1;b<=3;++b){GJBaseGameLayer::handleButton(false,b,true);GJBaseGameLayer::handleButton(false,b,false);}
                 if(shrub::endBehavior=="Pause"){s.stepping=true;s.pendingSteps=0;s.pausedAtEnd=true;}
-                else if(shrub::endBehavior=="Release"){s.mode=shrub::Mode::Idle;}
+                else if(shrub::endBehavior=="Release"){s.mode=shrub::Mode::Idle;if(!shrub::option("auto-replay"))s.replayArmed=false;}
             }
             s.injecting=false;
             if(shrub::stopOnDesync && s.lateInputs){s.error=s.firstMismatch;s.stop();}
@@ -311,12 +335,12 @@ class $modify(ShrubPlay,PlayLayer) {
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const& e){shrub::session.error=e.what();}
         shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
         if(!PlayLayer::init(level,noObjects))return false;
+        if(shrub::option("remember-macro"))try{precision::Replay key;key.level=uint64_t(level->m_levelID.value());key.levelHash=precision::levelFingerprint(level->m_levelString);auto filename=std::filesystem::path(Mod::get()->getSavedValue<std::string>(shrub::levelKey(key),"")).filename();if(!filename.empty()&&std::filesystem::exists(shrub::directory()/filename))shrub::load(shrub::directory()/filename);}catch(std::exception const& e){shrub::session.error=e.what();}
         return true;
     }
     void loadFromCheckpoint(CheckpointObject* checkpoint) {
-        if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const&e){shrub::session.error=e.what();shrub::session.stop();}
         shrub::session.injecting=true;PlayLayer::loadFromCheckpoint(checkpoint);shrub::session.injecting=false;
-        auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;
+        auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;if(s.mode==shrub::Mode::Auto){s.stop();s.error="Auto Macro requires a full normal-mode restart";return;}
         s.endApplied=false;s.pausedAtEnd=false;
         s.frame=m_gameState.m_currentProgress;
         auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
@@ -343,13 +367,15 @@ class $modify(ShrubPlay,PlayLayer) {
         bool carryProtection=s.protectedAttempt && m_isPracticeMode && getLastCheckpoint();
         if(s.protectedAttempt && !carryProtection) m_isTestMode=s.originalTest;
         if(!carryProtection){s.protectedAttempt=false;if(auto label=getChildByID("shrub-protected"))label->removeFromParent();}
-        s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.firstMismatch.clear();s.endApplied=false;
+        s.cursor=0;s.probeCursor=0;s.lateInputs=0;s.positionMismatches=0;s.firstMismatch.clear();s.hasMismatch=false;s.endApplied=false;
+        if(s.mode==shrub::Mode::Idle&&s.replayArmed&&shrub::option("auto-replay"))s.mode=shrub::Mode::Play;
+        if(s.mode==shrub::Mode::Auto){s.autoResetPending=false;if(m_isPracticeMode||!s.search.next()){s.stop();s.error="Auto Macro stopped: search limit reached or practice mode enabled";}else{s.trialStarted=std::chrono::steady_clock::now();}}
         if(s.pausedAtEnd){s.pausedAtEnd=false;s.stepping=false;}
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint())) {
-            try {shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
+            try {if(!shrub::option("smart-autosave"))shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
-        shrub::protectIfRequested(this,s.mode!=shrub::Mode::Idle || shrub::showForecast || shrub::hitboxes || s.stepping || s.speed!=1.f);
+        if(s.mode==shrub::Mode::Auto)s.protect(this);else shrub::protectIfRequested(this,s.mode!=shrub::Mode::Idle || shrub::showForecast || shrub::hitboxes || s.stepping || s.speed!=1.f);
         s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
@@ -357,6 +383,7 @@ class $modify(ShrubPlay,PlayLayer) {
     }
     void destroyPlayer(PlayerObject* player,GameObject* object) {
         auto& s=shrub::session;
+        if(s.mode==shrub::Mode::Auto && player==m_player1)s.search.observeFailure(uint64_t(m_gameState.m_currentProgress));
         if(s.protectedAttempt)m_isTestMode=true;
         PlayLayer::destroyPlayer(player,object);s.restoreProgress();
     }
@@ -365,7 +392,8 @@ class $modify(ShrubPlay,PlayLayer) {
         auto& s=shrub::session;
         if(s.protectedAttempt) m_isTestMode=true;
         PlayLayer::levelComplete();s.restoreProgress();
-        if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
+        if(s.mode==shrub::Mode::Auto){try{precision::Replay result;result.level=uint64_t(m_level->m_levelID.value());result.levelHash=precision::levelFingerprint(m_level->m_levelString);result.levelName=m_level->m_levelName.c_str();result.endTick=uint64_t(m_gameState.m_currentProgress);result.inputs=s.search.solution(result.endTick);if(result.inputs.empty())throw std::runtime_error("Level completed with no inputs; no macro to save");s.stop();s.replay=std::move(result);s.name=shrub::defaultName()+" Auto";s.savedPath.clear();s.dirty=true;shrub::save();s.error="Auto Macro found a completion. Saved "+s.name;}catch(std::exception const&e){s.stop();s.error=e.what();}return;}
+        if(s.mode==shrub::Mode::Record) try {shrub::save();s.stop();}catch(std::exception const& e){s.error=e.what();}
     }
     void onQuit() {
         shrub::capture.finish();shrub::forecast.clear();

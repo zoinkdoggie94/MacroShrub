@@ -97,6 +97,42 @@
       "name": "Secret Mode",
       "description": "Hide the Macros pause button. Tap the right quarter of the pause screen five times quickly to open MacroShrub. Disable here if needed.",
       "default": false
+    },
+    "ignore-inputs": {
+      "type": "bool",
+      "name": "Ignore manual inputs",
+      "default": true,
+      "description": "Prevent manual taps from interfering during replay."
+    },
+    "auto-replay": {
+      "type": "bool",
+      "name": "Auto replay",
+      "default": true,
+      "description": "Replay again when restarting after a replay finishes."
+    },
+    "remember-macro": {
+      "type": "bool",
+      "name": "Remember level macro",
+      "default": true,
+      "description": "Select the last macro used on this exact level."
+    },
+    "smart-autosave": {
+      "type": "bool",
+      "name": "Smart autosave",
+      "default": true,
+      "description": "Keep a recoverable current draft instead of saving every failed attempt."
+    },
+    "quick-record": {
+      "type": "bool",
+      "name": "Quick record",
+      "default": true,
+      "description": "Start recording with an automatic name."
+    },
+    "gameplay-indicator": {
+      "type": "bool",
+      "name": "Gameplay indicator",
+      "default": true,
+      "description": "Show recording/playback progress during gameplay."
     }
   },
   "resources": {
