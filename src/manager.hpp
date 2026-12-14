@@ -12,7 +12,6 @@ struct LibraryEntry {
 };
 class Manager : public ActionPopup {
     enum class Page {Recorder,Library,Details,Manage,Tools,Settings,SettingsAdvanced,Showcase,Capture};
-    bool advanced=false;
     std::string lastVideoStatus;
     bool lastVideoReady=false;
     bool lastVideoActive=false;
@@ -32,6 +31,7 @@ class Manager : public ActionPopup {
     CCNode* content=nullptr;
     TextInput* searchBox=nullptr;
 
+    void onExit() override {managerOpen=false;Popup::onExit();}
     void onClose(CCObject* sender) override {
         unschedule(schedule_selector(Manager::pollCapture));
         managerOpen=false;
@@ -222,8 +222,8 @@ class Manager : public ActionPopup {
         btn(currentLevel?"This level":"All levels",78,169,124,[this]{rememberLibrary();currentLevel=!currentLevel;libraryPage=0;refresh();},currentLevel);
         btn(alphabetical?"A-Z":"Newest",210,169,124,[this]{rememberLibrary();alphabetical=!alphabetical;sort();libraryPage=0;refresh();});
         btn(favoritesOnly?"Starred":"All macros",342,169,124,[this]{rememberLibrary();favoritesOnly=!favoritesOnly;libraryPage=0;refresh();},favoritesOnly);
-        filterRows();size_t pages=std::max<size_t>(1,(visible.size()+pageSize-1)/pageSize);libraryPage=std::min(libraryPage,pages-1);
-        auto begin=libraryPage*pageSize,end=std::min(visible.size(),begin+pageSize);
+        filterRows();auto bounds=precision::paginate(visible.size(),libraryPage,pageSize);libraryPage=bounds.index;
+        auto pages=bounds.pages,begin=bounds.begin,end=bounds.end;
         for(size_t n=begin;n<end;++n){
             auto const&e=entries[visible[n]];float y=136.f-38.f*float(n-begin);
             auto item=action(m_buttonMenu,"",210,y,384,[this,path=e.path]{rememberLibrary();selected=path;page=Page::Details;notice.clear();refresh();},false,true,34);

@@ -4,6 +4,7 @@
 #include "storage.hpp"
 #include "trace.hpp"
 #include "avi.hpp"
+#include "ui_policy.hpp"
 #include <iostream>
 #include <random>
 #include <source_location>
@@ -89,5 +90,13 @@ int main() {
     {AviWriter writer(video,3,2,30);std::vector<uint8_t> rgb(18,127);writer.frame(rgb,3,2,3);writer.frame(rgb,3,2,3);writer.finish();}
     {std::ifstream file(video,std::ios::binary);char magic[12]{};file.read(magic,12);check(std::string(magic,4)=="RIFF"&&std::string(magic+8,4)=="AVI ");}
     std::filesystem::remove(video);
+    for(bool manual:{false,true})for(bool automatic:{false,true})for(bool assisted:{false,true})
+        check(wantsProtection(manual,automatic,assisted)==(manual||(automatic&&assisted)));
+    TapSequence taps;for(int i=0;i<4;++i)check(!taps.tap(i*100));check(taps.tap(400));check(!taps.tap(500));
+    check(!taps.tap(1800));for(int i=1;i<=3;++i)check(!taps.tap(1800+i*100));check(taps.tap(2200));
+    taps.reset();check(!taps.tap(2300));check(!taps.tap(2200));
+    auto empty=paginate(0,100,3);check(empty.pages==1&&empty.index==0&&empty.begin==0&&empty.end==0);
+    auto last=paginate(10,99,3);check(last.pages==4&&last.index==3&&last.begin==9&&last.end==10);
+    for(size_t count=0;count<200;++count)for(size_t p=0;p<75;++p){auto page=paginate(count,p,3);check(page.begin<=page.end&&page.end<=count&&page.end-page.begin<=3&&page.index<page.pages);}
     std::cout<<"Replay tests passed\n";
 }

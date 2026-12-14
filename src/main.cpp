@@ -11,6 +11,7 @@
 #include "core/journal.hpp"
 #include "core/storage.hpp"
 #include "core/edit.hpp"
+#include "core/ui_policy.hpp"
 #include <Geode/ui/ScrollLayer.hpp>
 #include <ctime>
 #include <fstream>
@@ -60,7 +61,7 @@ struct Session {
 Session session;
 bool hitboxes=false,stopOnDesync=false,showForecast=false,managerOpen=false;
 bool secretMode(){return Mod::get()->getSettingValue<bool>("secret-mode");}
-bool safeRequested(bool assisted){return Mod::get()->getSettingValue<bool>("safe-mode") || (assisted && Mod::get()->getSettingValue<bool>("auto-safe-mode"));}
+bool safeRequested(bool assisted){return precision::wantsProtection(Mod::get()->getSettingValue<bool>("safe-mode"),Mod::get()->getSettingValue<bool>("auto-safe-mode"),assisted);}
 void protectIfRequested(PlayLayer* p,bool assisted=true){if(safeRequested(assisted))session.protect(p);}
 std::string safetyMode(){return Mod::get()->getSettingValue<bool>("safe-mode")?"On":Mod::get()->getSettingValue<bool>("auto-safe-mode")?"Auto":"Off";}
 void setSafetyMode(std::string const& mode){Mod::get()->setSettingValue<bool>("auto-safe-mode",mode=="Auto");Mod::get()->setSettingValue<bool>("safe-mode",mode=="On");}
@@ -168,10 +169,9 @@ void controlStop() {
 #include "manager.hpp"
 namespace shrub {
 class PauseAccess : public CCLayer {
-    unsigned taps=0;
+    precision::TapSequence taps;
     bool tracking=false;
     CCPoint origin{};
-    std::chrono::steady_clock::time_point last{};
     bool inRightQuarter(CCPoint p) const {
         auto size=CCDirector::sharedDirector()->getWinSize();
         return p.x>=size.width*.75f && p.x<=size.width && p.y>=0 && p.y<=size.height;
@@ -191,22 +191,20 @@ public:
         CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this,-500,false);
     }
     bool ccTouchBegan(CCTouch* touch,CCEvent*) override {
-        if(!secretMode() || managerOpen || !getParent() || !getParent()->isVisible()){taps=0;return false;}
-        if(tracking){taps=0;return false;}
+        if(!secretMode() || managerOpen || !getParent() || !getParent()->isVisible()){taps.reset();return false;}
+        if(tracking){taps.reset();return false;}
         origin=touch->getLocation();
-        if(!inRightQuarter(origin)){taps=0;return false;}
+        if(!inRightQuarter(origin)){taps.reset();return false;}
         tracking=true;return true;
     }
     void ccTouchEnded(CCTouch* touch,CCEvent*) override {
         if(!tracking)return;tracking=false;
         auto point=touch->getLocation();
-        if(!secretMode() || managerOpen || !inRightQuarter(point) || std::abs(point.x-origin.x)>12 || std::abs(point.y-origin.y)>12){taps=0;return;}
-        auto now=std::chrono::steady_clock::now();
-        if(now-last>std::chrono::milliseconds(1200))taps=0;
-        last=now;
-        if(++taps==5){taps=0;if(auto popup=Manager::create())popup->show();}
+        if(!secretMode() || managerOpen || !inRightQuarter(point) || std::abs(point.x-origin.x)>12 || std::abs(point.y-origin.y)>12){taps.reset();return;}
+        auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if(taps.tap(now)){if(auto popup=Manager::create())popup->show();}
     }
-    void ccTouchCancelled(CCTouch*,CCEvent*) override {tracking=false;taps=0;}
+    void ccTouchCancelled(CCTouch*,CCEvent*) override {tracking=false;taps.reset();}
 };
 }
 class $modify(ShrubPause,PauseLayer) {
