@@ -39,7 +39,7 @@ class Editor : public ActionPopup {
     precision::Replay original=session.replay;
     std::vector<precision::Input> clipboard;
     size_t selected=0,rangeLast=0,dragIndex=0;
-    bool dragMode=false;
+    bool dragMode=false,advanced=false;
     uint64_t windowStart=0,windowSize=uint64_t(std::clamp(Mod::get()->getSavedValue<int>("editor-zoom",240),8,1048576));
     uint8_t player=0,button=0;bool down=true,rangeMode=false;
     TextInput *frame=nullptr,*range=nullptr,*shift=nullptr;
@@ -70,7 +70,7 @@ class Editor : public ActionPopup {
             if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before saving edits");
             if(session.dirty && !session.replay.inputs.empty())save();
             auto path=precision::availablePath(directory(),name);precision::writeMacro(path,value);
-            session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
+            session.stop();session.replay=value;session.name=path.stem().string();session.savedPath=path;session.dirty=false;session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;session.hasMismatch=false;rememberMacro();
             self->original=value;if(self->onSaved)self->onSaved();self->message="Saved: "+session.name;self->refresh();
         });
     }
@@ -141,13 +141,13 @@ class Editor : public ActionPopup {
         if(at==UINT64_MAX){at=0;if(frame)try{at=number(frame);}catch(std::exception const&){if(!history.value().inputs.empty())at=history.value().inputs[std::min(selected,history.value().inputs.size()-1)].tick;}}
         content->removeAllChildren();clearActions();frame=range=shift=nullptr;
         auto const& r=history.value();if(!r.inputs.empty()){selected=std::min(selected,r.inputs.size()-1);rangeLast=std::min(rangeLast,r.inputs.size()-1);}else selected=rangeLast=0;
-        setTitle("Input editor","bigFont.fnt",.5f);
+        setTitle("Input editor","chatFont.fnt",.8f);
         drawTimeline(at);
         btn("<",24,245,28,[this]{windowStart=windowStart>windowSize?windowStart-windowSize:0;refresh();});
         btn(">",58,245,28,[this]{if(windowStart>UINT64_MAX-windowSize*2)throw std::runtime_error("End of timeline");windowStart+=windowSize;refresh();});
         btn("Zoom +",115,245,72,[this]{auto center=windowStart+windowSize/2;windowSize=std::max<uint64_t>(8,windowSize/2);windowStart=center>=windowSize/2?center-windowSize/2:0;refresh();});
         btn("Zoom -",194,245,72,[this]{auto center=windowStart+windowSize/2;windowSize=std::min<uint64_t>(1048576,windowSize*2);windowStart=center>=windowSize/2?center-windowSize/2:0;refresh();});
-        btn(rangeMode?"Range: on":"Range: off",283,245,94,[this]{rangeMode=!rangeMode;refresh();},rangeMode);
+        btn(advanced?"Basic":"More",283,245,94,[this]{advanced=!advanced;if(!advanced){rangeMode=false;dragMode=false;}refresh();},advanced);
         btn(dragMode?"Drag: on":"Drag: off",373,245,68,[this]{dragMode=!dragMode;refresh();},dragMode);
         textAt(content,fmt::format("Input {} of {}",r.inputs.empty()?0:selected+1,r.inputs.size()),66,125,.45f,120);
         btn("Prev",28,103,44,[this]{if(selected)select(selected-1);},false,selected>0);
@@ -157,6 +157,16 @@ class Editor : public ActionPopup {
         static char const* buttons[]={"Jump","Left","Right"};
         btn(buttons[button],310,103,68,[this]{auto t=number(frame);button=(button+1)%3;refresh(t);});
         btn(down?"Press":"Release",379,103,64,[this]{auto t=number(frame);down=!down;refresh(t);});
+        if(!advanced){
+            btn("Earlier -1",76,72,126,[this]{auto t=number(frame);if(!t||history.value().inputs.empty())return;auto value=precision::moveInput(history.value(),selected,t-1,selected);rangeLast=selected;commit(std::move(value),t-1);},false,!r.inputs.empty());
+            btn("Later +1",210,72,126,[this]{auto t=number(frame);if(t==UINT64_MAX||history.value().inputs.empty())return;auto value=precision::moveInput(history.value(),selected,t+1,selected);rangeLast=selected;commit(std::move(value),t+1);},false,!r.inputs.empty());
+            btn("Apply input",344,72,126,[this]{auto value=history.value();auto t=number(frame);if(value.inputs.empty())return;value.inputs.erase(value.inputs.begin()+selected);auto pos=std::upper_bound(value.inputs.begin(),value.inputs.end(),t,[](auto tick,auto const&i){return tick<i.tick;});selected=rangeLast=pos-value.inputs.begin();value.inputs.insert(pos,{t,player,button,down});commit(std::move(value),t);},false,!r.inputs.empty());
+            btn("Undo",76,36,126,[this]{history.undo();if(!history.value().inputs.empty())select(std::min(selected,history.value().inputs.size()-1));else refresh(0);},false,history.canUndo());
+            btn("Redo",210,36,126,[this]{history.redo();if(!history.value().inputs.empty())select(std::min(selected,history.value().inputs.size()-1));else refresh(0);},false,history.canRedo());
+            btn("Save edited copy",344,36,126,[this]{saveCopy();},true,!r.inputs.empty());
+            action(m_buttonMenu,"Go to frame",61,11,102,[this]{auto target=number(frame);windowStart=std::min(target,UINT64_MAX-windowSize);refresh(target);},false,true,18);
+            textAt(content,message.empty()?"Tap an input to select it":message,263,11,.36f,270);return;
+        }
         btn("Insert",45,72,72,[this]{auto r=history.value();auto at=number(frame);precision::Input i{at,player,button,down};auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),at,[](auto t,auto const&i){return t<i.tick;});selected=rangeLast=pos-r.inputs.begin();r.inputs.insert(pos,i);commit(std::move(r),at);});
         btn("Replace",126,72,80,[this]{auto r=history.value();auto at=number(frame);r.inputs.erase(r.inputs.begin()+selected);auto pos=std::upper_bound(r.inputs.begin(),r.inputs.end(),at,[](auto t,auto const&i){return t<i.tick;});selected=rangeLast=pos-r.inputs.begin();r.inputs.insert(pos,{at,player,button,down});commit(std::move(r),at);},false,!r.inputs.empty());
         textAt(content,"Through input",218,86,.35f,84);range=field(218,66,80,"Last input",std::to_string(rangeLast+1));
@@ -169,7 +179,7 @@ class Editor : public ActionPopup {
         btn("Undo",232,36,56,[this]{history.undo();if(!history.value().inputs.empty()){rangeMode=false;select(std::min(selected,history.value().inputs.size()-1));}else refresh(0);},false,history.canUndo());
         btn("Redo",294,36,56,[this]{history.redo();if(!history.value().inputs.empty()){rangeMode=false;select(std::min(selected,history.value().inputs.size()-1));}else refresh(0);},false,history.canRedo());
         btn("Save as",371,36,86,[this]{saveCopy();},true,!r.inputs.empty());
-        action(m_buttonMenu,"Go to frame",61,11,102,[this]{auto target=number(frame);windowStart=std::min(target,UINT64_MAX-windowSize);refresh(target);},false,true,18);
+        action(m_buttonMenu,rangeMode?"Range: on":"Range: off",61,11,102,[this]{rangeMode=!rangeMode;refresh();},rangeMode,true,18);
         action(m_buttonMenu,"Splice take",359,11,104,[this]{splice();},false,!r.inputs.empty(),18);
         textAt(content,message.empty()?(dragMode?"Drag an input horizontally":"Select a range to splice"):message,210,11,.36f,185);
     }
@@ -179,6 +189,6 @@ class Editor : public ActionPopup {
         createQuickPopup("Unsaved edits","Save a copy before closing, or discard these editor changes.","Keep editing","Discard",[self=Ref(this)](FLAlertLayer*,bool discard){if(discard)self->Popup::onClose(nullptr);});
     }
 public:
-    static Editor* create(std::function<void()> saved={}){auto p=new Editor;p->onSaved=std::move(saved);if(p->init(420,290,"rounded.png"_spr)){p->autorelease();p->fit(420,290);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);if(!p->history.value().inputs.empty())p->select(0);else p->refresh(0);return p;}delete p;return nullptr;}
+    static Editor* create(std::function<void()> saved={},uint64_t at=0){auto p=new Editor;p->onSaved=std::move(saved);if(p->init(420,290,"rounded.png"_spr)){p->autorelease();p->fit(420,290);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);if(!p->history.value().inputs.empty()){auto const& inputs=p->history.value().inputs;auto it=std::lower_bound(inputs.begin(),inputs.end(),at,[](auto const&i,uint64_t frame){return i.tick<frame;});p->select(std::min<size_t>(inputs.size()-1,it-inputs.begin()));}else p->refresh(0);return p;}delete p;return nullptr;}
 };
 }

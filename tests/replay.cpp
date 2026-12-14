@@ -5,6 +5,8 @@
 #include "trace.hpp"
 #include "avi.hpp"
 #include "ui_policy.hpp"
+#include "auto_search.hpp"
+#include "import_formats.hpp"
 #include <iostream>
 #include <random>
 #include <source_location>
@@ -98,5 +100,14 @@ int main() {
     auto empty=paginate(0,100,3);check(empty.pages==1&&empty.index==0&&empty.begin==0&&empty.end==0);
     auto last=paginate(10,99,3);check(last.pages==4&&last.index==3&&last.begin==9&&last.end==10);
     for(size_t count=0;count<200;++count)for(size_t p=0;p<75;++p){auto page=paginate(count,p,3);check(page.begin<=page.end&&page.end<=count&&page.end-page.begin<=3&&page.index<page.pages);}
+    AutoSearch search;search.start(42);check(search.next());std::vector<Input> emitted;
+    search.advance(240,[&](Input i){emitted.push_back(i);});search.observeFailure(240);check(search.failed&&search.furthest()==240);check(search.next());emitted.clear();search.advance(1000,[&](Input i){emitted.push_back(i);});check(std::is_sorted(emitted.begin(),emitted.end(),[](auto a,auto b){return a.tick<b.tick;}));auto solved=search.solution(1000);check(!solved.empty()&&!solved.back().down);
+    for(unsigned i=2;i<AutoSearch::limit;++i)check(search.next());check(!search.next()&&!search.active);
+    check(wholeTick(0.5)==120);rejects([]{wholeTick(0.001);});rejects([]{wholeTick(-1);});
+    std::vector<uint8_t> gdr2{'G','D','R',2,0,0,0};auto be=[&](uint64_t v,unsigned bytes){for(unsigned n=bytes;n>0;--n)gdr2.push_back(uint8_t(v>>(8*(n-1))));};
+    be(std::bit_cast<uint32_t>(1.f),4);gdr2.push_back(0);be(std::bit_cast<uint64_t>(240.),8);
+    gdr2.insert(gdr2.end(),{0,0,0,0,0,1,1,0,0,0,2,2,3,4});
+    auto imported=importGdr2Bytes(gdr2);check(imported.inputs.size()==2&&imported.inputs[0].tick==1&&imported.inputs[0].down&&imported.inputs[1].tick==3&&!imported.inputs[1].down);
+    for(size_t n=0;n<gdr2.size();++n)rejects([&]{importGdr2Bytes(std::span(gdr2).first(n));});
     std::cout<<"Replay tests passed\n";
 }

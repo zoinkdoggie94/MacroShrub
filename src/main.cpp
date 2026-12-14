@@ -4,6 +4,8 @@
 #include <Geode/modify/GJGameLevel.hpp>
 #include <Geode/modify/GameStatsManager.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/binding/FMODAudioEngine.hpp>
+#include <Geode/fmod/fmod.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/async.hpp>
@@ -89,7 +91,7 @@ void startJournal() {
     session.journalPath=path;session.journalClean=session.replay.inputs.empty();
 }
 std::string levelKey(precision::Replay const& replay){return "last-macro:"+std::to_string(replay.level)+":"+std::to_string(replay.levelHash);}
-void rememberMacro(){if(!session.savedPath.empty())Mod::get()->setSavedValue(levelKey(session.replay),session.savedPath.filename().string());}
+void rememberMacro(){if(!session.savedPath.empty()){auto file=session.savedPath.filename().string();Mod::get()->setSavedValue(levelKey(session.replay),file);Mod::get()->setSavedValue("used:"+file,int64_t(std::time(nullptr)));}}
 std::string defaultName() {
     auto p=PlayLayer::get();auto name=p?std::string(p->m_level->m_levelName.c_str()):session.replay.levelName.empty()?"Recording":session.replay.levelName;
     for(auto& c:name)if(static_cast<unsigned char>(c)<32 || std::string_view("/\\:*?\"<>|").find(c)!=std::string_view::npos)c='-';
@@ -122,7 +124,7 @@ void controlRecord(std::string name="") {
         session.replay.levelName=p->m_level->m_levelName.c_str();
         session.replay.createdUnix=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         session.name=name.empty()?defaultName():precision::macroName(name);session.recordingName=session.name;session.savedPath.clear();session.dirty=true;
-        session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
+        session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;session.hasMismatch=false;
         session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.replay.inputs.reserve(4096);session.replay.probes.reserve(256); session.mode=Mode::Record;
         p->resetLevelFromStart();
 }
@@ -167,7 +169,7 @@ void controlAuto(){
     if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))if(!cbf->getSettingValue<bool>("soft-toggle"))throw std::runtime_error("Disable CBF before experimental search");
     if(session.dirty&&!session.replay.inputs.empty())save();
     session.search.start(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));session.mode=Mode::Auto;session.error.clear();session.speed=1.f;session.stepping=false;session.replayArmed=false;
-    session.protect(p);p->resetLevelFromStart();
+    session.protect(p);p->resetLevelFromStart();if(session.search.attempts()==0&&session.search.active){session.search.next();session.trialStarted=std::chrono::steady_clock::now();}
 }
 void controlStop() {
         capture.finish();
@@ -185,6 +187,23 @@ void controlStop() {
 #include "gdr.hpp"
 #include "manager.hpp"
 namespace shrub {
+inline bool audioAdjusted=false;
+inline float originalPitch=1.f;
+void syncAudio(float speed){
+    if(speed==1.f&&!audioAdjusted)return;
+    auto engine=FMODAudioEngine::sharedEngine();if(!engine||!engine->m_system)return;
+    FMOD::ChannelGroup* group=nullptr;if(engine->m_system->getMasterChannelGroup(&group)!=FMOD_OK||!group)return;
+    if(speed==1.f){group->setPitch(originalPitch);audioAdjusted=false;return;}
+    if(!audioAdjusted){if(group->getPitch(&originalPitch)!=FMOD_OK)return;audioAdjusted=true;}
+    group->setPitch(originalPitch*speed);
+}
+void indicator(PlayLayer* p){
+    if(!p)return;auto& s=session;auto node=typeinfo_cast<CCLabelBMFont*>(p->getChildByID("macroshrub-indicator"));
+    if(!option("gameplay-indicator")||secretMode()||s.mode==Mode::Idle||capture.active()){if(node)node->removeFromParent();return;}
+    if(!node){node=CCLabelBMFont::create(" ","chatFont.fnt");node->setID("macroshrub-indicator");node->setAnchorPoint({0,1});node->setScale(.5f);auto size=CCDirector::sharedDirector()->getWinSize();node->setPosition({8,size.height-8});p->addChild(node,100);}
+    auto message=s.mode==Mode::Auto?fmt::format("Auto Macro  {} / {}  |  Best {}",s.search.attempts(),precision::AutoSearch::limit,s.search.furthest()):s.mode==Mode::Record?fmt::format("REC  {} inputs",s.replay.inputs.size()):fmt::format("PLAY  {}%",s.replay.inputs.empty()?0:std::min<size_t>(100,s.cursor*100/s.replay.inputs.size()));
+    if(message!=node->getString())node->setString(message.c_str());node->setColor(s.mode==Mode::Record?ccColor3B{235,133,133}:ccColor3B{170,211,190});
+}
 class PauseAccess : public CCLayer {
     precision::TapSequence taps;
     bool tracking=false;
@@ -242,6 +261,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
     void update(float dt) {
         auto& s=shrub::session;
         if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==this){
+            shrub::syncAudio(s.stepping?1.f:s.speed);
             if(shrub::capture.starting())return;
             if(shrub::capture.failed()){if(s.mode==shrub::Mode::Play){s.error=shrub::capture.message();s.stop();}shrub::capture.acknowledgeFailure();}
         }
@@ -255,6 +275,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             if(s.mode==shrub::Mode::Auto&&s.autoResetPending){s.autoResetPending=false;p->resetLevelFromStart();return;}
             if(shrub::showForecast && !s.protectedAttempt)shrub::protectIfRequested(p);
             shrub::forecast.update(p,shrub::showForecast && !shrub::capture.active());
+            static auto lastUpdate=std::chrono::steady_clock::time_point{};auto now=std::chrono::steady_clock::now();if(now-lastUpdate>std::chrono::milliseconds(200)){lastUpdate=now;shrub::indicator(p);}
             if(shrub::capture.active()){
                 shrub::capture.update(p,uint64_t(p->m_gameState.m_currentProgress));
                 if(s.mode!=shrub::Mode::Play)shrub::capture.finish();
@@ -331,7 +352,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
 class $modify(ShrubPlay,PlayLayer) {
     bool shouldDrawDebugHitboxes() {return shrub::hitboxes || PlayLayer::shouldDrawDebugHitboxes();}
     bool init(GJGameLevel* level,bool noObjects) {
-        shrub::capture.finish();shrub::forecast.clear();
+        shrub::capture.finish();shrub::forecast.clear();shrub::syncAudio(1.f);
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const& e){shrub::session.error=e.what();}
         shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
         if(!PlayLayer::init(level,noObjects))return false;
@@ -396,7 +417,7 @@ class $modify(ShrubPlay,PlayLayer) {
         if(s.mode==shrub::Mode::Record) try {shrub::save();s.stop();}catch(std::exception const& e){s.error=e.what();}
     }
     void onQuit() {
-        shrub::capture.finish();shrub::forecast.clear();
+        shrub::capture.finish();shrub::forecast.clear();shrub::syncAudio(1.f);
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
         s.restoreProgress();s.stop();PlayLayer::onQuit();s.restoreProgress();s.protectedAttempt=false;s.progress.reset();
@@ -443,7 +464,7 @@ $on_mod(Loaded) {
         for(auto const& path:pending) {
             try {
                 auto result=precision::recoverJournal(path);if(!result.replay.inputs.empty()){
-                    auto dest=precision::availablePath(shrub::directory(),"Recovered recording");precision::writeMacro(dest,result.replay);
+                    auto dest=precision::availablePath(shrub::directory(),"Recovered recording");precision::writeMacro(dest,result.replay);auto count=Mod::get()->getSavedValue<int>("recovery-count",0);Mod::get()->setSavedValue("recovery-count",count+1);
                 }
                 std::filesystem::remove(path);
                 log::info("Recovered MacroShrub recording; incomplete tail: {}",result.incompleteTail);
