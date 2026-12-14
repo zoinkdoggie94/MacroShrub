@@ -47,7 +47,8 @@ struct Session {
     PlayLayer* timingLayer=nullptr;
     void restoreTiming(){if(timingScoped&&timingLayer==PlayLayer::get()&&timingLayer)timingLayer->m_clickBetweenSteps=originalCBS;if(restoreCBF)if(auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames"))cbf->setSettingValue<bool>("soft-toggle",false);timingScoped=restoreCBF=false;timingLayer=nullptr;}
     precision::AutoSearch search;
-    bool autoResetPending=false;
+    bool autoResetPending=false,autoRestarting=false;
+    std::chrono::steady_clock::time_point autoRetryAt{};
     std::chrono::steady_clock::time_point trialStarted{};
     std::unique_ptr<ProgressSnapshot> progress;
     void restoreProgress() {if(protectedAttempt && progress)progress->restore();}
@@ -66,10 +67,17 @@ struct Session {
         if(mode==Mode::Play||mode==Mode::Auto)if(auto p=PlayLayer::get()){
             injecting=true;for(int b=1;b<=3;++b){p->handleButton(false,b,true);p->handleButton(false,b,false);}injecting=false;
         }
-        closeJournal();restoreTiming();search.stop();autoResetPending=false;replayArmed=false;mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
+        closeJournal();restoreTiming();search.stop();autoResetPending=false;autoRestarting=false;replayArmed=false;endApplied=false;pausedAtEnd=false;mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
 bool hitboxes=false,stopOnDesync=false,showForecast=false,managerOpen=false;
+// Visual tools are explicit, current-level opt-ins; never leak into the next level.
+void clearVisualTools(PlayLayer* p){
+    if(showForecast||Mod::get()->getSettingValue<bool>("live-forecast"))Mod::get()->setSettingValue<bool>("live-forecast",false);
+    if(hitboxes||Mod::get()->getSettingValue<bool>("hitboxes"))Mod::get()->setSettingValue<bool>("hitboxes",false);
+    showForecast=false;hitboxes=false;
+    if(p){forecast.update(p,false);p->updateDebugDrawSettings();}else forecast.clear();
+}
 bool option(char const* key){return Mod::get()->getSettingValue<bool>(key);}
 bool secretMode(){return Mod::get()->getSettingValue<bool>("secret-mode");}
 bool safeRequested(bool assisted){return precision::wantsProtection(Mod::get()->getSettingValue<bool>("safe-mode"),Mod::get()->getSettingValue<bool>("auto-safe-mode"),assisted);}
@@ -178,13 +186,15 @@ void controlAuto(){
     if(session.dirty&&!session.replay.inputs.empty())save();
     prepareTiming(p);
     session.search.start(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));session.mode=Mode::Auto;session.error.clear();session.speed=1.f;session.stepping=false;session.replayArmed=false;
-    session.protect(p);p->resetLevelFromStart();if(session.search.attempts()==0&&session.search.active){session.search.next();session.trialStarted=std::chrono::steady_clock::now();}
+    session.autoRestarting=true;p->resetLevelFromStart();session.autoRestarting=false;
+    if(session.mode==Mode::Auto&&session.search.attempts()==0&&session.search.active){session.search.next();session.trialStarted=std::chrono::steady_clock::now();}
+    if(session.mode==Mode::Auto)session.protect(p);
 }
 void controlStop() {
         capture.finish();
         bool releaseInputs=session.stepping || session.speed!=1.f;
         if(session.mode==Mode::Record) save();
-        session.stop(); if(auto p=PlayLayer::get();p && releaseInputs) {
+        session.stop();clearVisualTools(PlayLayer::get()); if(auto p=PlayLayer::get();p && releaseInputs) {
             session.injecting=true;
             for(int b=1;b<=3;++b) {p->handleButton(false,b,true);p->handleButton(false,b,false);}
             session.injecting=false;
@@ -287,7 +297,7 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         }
         GJBaseGameLayer::update(dt);
         if(auto p=PlayLayer::get();p && static_cast<GJBaseGameLayer*>(p)==this){
-            if(s.mode==shrub::Mode::Auto&&s.autoResetPending){s.autoResetPending=false;p->resetLevelFromStart();return;}
+            if(precision::retryAutoAttempt(s.mode==shrub::Mode::Auto,s.autoResetPending,s.search.failed,std::chrono::steady_clock::now()>=s.autoRetryAt)){s.autoResetPending=false;s.autoRestarting=true;p->resetLevelFromStart();s.autoRestarting=false;return;}
             if(shrub::showForecast && !s.protectedAttempt)shrub::protectIfRequested(p);
             shrub::forecast.update(p,shrub::showForecast && !shrub::capture.active());
             static auto lastUpdate=std::chrono::steady_clock::time_point{};auto now=std::chrono::steady_clock::now();if(now-lastUpdate>std::chrono::milliseconds(200)){lastUpdate=now;shrub::indicator(p);}
@@ -320,8 +330,8 @@ class $modify(ShrubGame,GJBaseGameLayer) {
         if(s.mode==shrub::Mode::Idle || static_cast<GJBaseGameLayer*>(PlayLayer::get())!=static_cast<GJBaseGameLayer*>(this)) return;
         auto frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Auto){
-            if(s.search.failed||!m_player1||m_player1->m_isDead)return;
-            if(frame>=precision::AutoSearch::maxTick || std::chrono::steady_clock::now()-s.trialStarted>std::chrono::minutes(4)){s.search.observeFailure(frame);s.autoResetPending=true;return;}
+            if(s.autoRestarting||s.injecting||s.search.failed||!m_player1||m_player1->m_isDead)return;
+            if(frame>=precision::AutoSearch::maxTick || std::chrono::steady_clock::now()-s.trialStarted>std::chrono::minutes(4)){s.search.observeFailure(frame);s.autoResetPending=true;s.autoRetryAt=std::chrono::steady_clock::now();return;}
             s.frame=frame;s.injecting=true;s.search.advance(frame,[this](precision::Input const&i){GJBaseGameLayer::handleButton(i.down,i.button+1,i.player==0);});s.injecting=false;return;
         }
         if(frame<s.frame){s.stop();s.error="Simulation clock rewound without checkpoint restoration";return;}
@@ -367,16 +377,21 @@ class $modify(ShrubGame,GJBaseGameLayer) {
 class $modify(ShrubPlay,PlayLayer) {
     bool shouldDrawDebugHitboxes() {return shrub::hitboxes || PlayLayer::shouldDrawDebugHitboxes();}
     bool init(GJGameLevel* level,bool noObjects) {
-        shrub::capture.finish();shrub::forecast.clear();shrub::syncAudio(1.f);
+        shrub::capture.finish();shrub::clearVisualTools(PlayLayer::get());shrub::syncAudio(1.f);
         if(shrub::session.mode==shrub::Mode::Record)try{shrub::save();}catch(std::exception const& e){shrub::session.error=e.what();}
-        shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();
+        shrub::session.restoreProgress();shrub::session.stop();shrub::session.protectedAttempt=false;shrub::session.progress.reset();shrub::session.error.clear();
         if(!PlayLayer::init(level,noObjects))return false;
         if(shrub::option("remember-macro"))try{precision::Replay key;key.level=uint64_t(level->m_levelID.value());key.levelHash=precision::levelFingerprint(level->m_levelString);auto filename=std::filesystem::path(Mod::get()->getSavedValue<std::string>(shrub::levelKey(key),"")).filename();if(!filename.empty()&&std::filesystem::exists(shrub::directory()/filename))shrub::load(shrub::directory()/filename);}catch(std::exception const& e){shrub::session.error=e.what();}
         return true;
     }
     void loadFromCheckpoint(CheckpointObject* checkpoint) {
-        shrub::session.injecting=true;PlayLayer::loadFromCheckpoint(checkpoint);shrub::session.injecting=false;
-        auto& s=shrub::session;if(s.mode==shrub::Mode::Idle)return;if(s.mode==shrub::Mode::Auto){s.stop();s.error="Auto Macro requires a full normal-mode restart";return;}
+        auto& s=shrub::session;bool wasInjecting=s.injecting;s.injecting=true;PlayLayer::loadFromCheckpoint(checkpoint);s.injecting=wasInjecting;
+        if(s.mode==shrub::Mode::Auto){
+            // resetLevelFromStart can call this even during ordinary normal-mode resets.
+            if(precision::cancelAutoForCheckpoint(m_isPracticeMode,checkpoint!=nullptr,s.autoRestarting)){s.stop();s.error="Auto Macro stopped: practice checkpoint loaded";}
+            return;
+        }
+        if(s.mode==shrub::Mode::Idle)return;
         s.endApplied=false;s.pausedAtEnd=false;
         s.frame=m_gameState.m_currentProgress;
         auto it=std::lower_bound(s.replay.inputs.begin(),s.replay.inputs.end(),s.frame,[](auto const& i,uint64_t t){return i.tick<t;});
@@ -412,16 +427,21 @@ class $modify(ShrubPlay,PlayLayer) {
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
         if(s.mode==shrub::Mode::Auto)s.protect(this);else shrub::protectIfRequested(this,s.mode!=shrub::Mode::Idle || shrub::showForecast || shrub::hitboxes || s.stepping || s.speed!=1.f);
-        s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;if(s.timingScoped)m_clickBetweenSteps=false;
+        bool wasRestarting=s.autoRestarting,wasInjecting=s.injecting;
+        if(s.mode==shrub::Mode::Auto)s.autoRestarting=true;
+        s.injecting=true;PlayLayer::resetLevel();s.injecting=wasInjecting;s.autoRestarting=wasRestarting;s.frame=m_gameState.m_currentProgress;if(s.timingScoped)m_clickBetweenSteps=false;
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
         if(s.protectedAttempt) m_isTestMode=true;
     }
     void destroyPlayer(PlayerObject* player,GameObject* object) {
         auto& s=shrub::session;
-        if(s.mode==shrub::Mode::Auto)s.search.observeFailure(uint64_t(m_gameState.m_currentProgress));
+        auto attempt=s.search.attempts();auto deathFrame=uint64_t(m_gameState.m_currentProgress);
         if(s.protectedAttempt)m_isTestMode=true;
         PlayLayer::destroyPlayer(player,object);s.restoreProgress();
+        if(s.mode==shrub::Mode::Auto&&!s.autoRestarting&&attempt==s.search.attempts()&&!s.search.failed&&((m_player1&&m_player1->m_isDead)||(m_player2&&m_player2->m_isDead))){
+            s.search.observeFailure(deathFrame);s.autoResetPending=true;s.autoRetryAt=std::chrono::steady_clock::now()+std::chrono::milliseconds(900);
+        }
     }
     void levelComplete() {
         shrub::capture.finish();
@@ -432,7 +452,7 @@ class $modify(ShrubPlay,PlayLayer) {
         if(s.mode==shrub::Mode::Record) try {shrub::save();s.stop();}catch(std::exception const& e){s.error=e.what();}
     }
     void onQuit() {
-        shrub::capture.finish();shrub::forecast.clear();shrub::syncAudio(1.f);
+        shrub::capture.finish();shrub::clearVisualTools(this);shrub::syncAudio(1.f);
         auto& s=shrub::session;
         if(s.mode==shrub::Mode::Record) try {shrub::save();}catch(std::exception const& e){s.error=e.what();}
         s.restoreProgress();s.stop();PlayLayer::onQuit();s.restoreProgress();s.protectedAttempt=false;s.progress.reset();
@@ -488,7 +508,9 @@ $on_mod(Loaded) {
     }catch(std::exception const&e){log::warn("MacroShrub recovery directory: {}",e.what());}
     shrub::endBehavior=Mod::get()->getSettingValue<std::string>("end-behavior");
     listenForSettingChanges<std::string>("end-behavior",[](std::string const& value){shrub::endBehavior=value;});
-    shrub::showForecast=Mod::get()->getSettingValue<bool>("live-forecast");
+    // Discard stale visual settings from older versions at startup.
+    Mod::get()->setSettingValue<bool>("live-forecast",false);Mod::get()->setSettingValue<bool>("hitboxes",false);
+    shrub::showForecast=false;
     listenForSettingChanges<bool>("live-forecast",[](bool enabled){shrub::showForecast=enabled;if(auto p=PlayLayer::get()){if(enabled)shrub::protectIfRequested(p);else shrub::forecast.update(p,false);}});
     shrub::stopOnDesync=Mod::get()->getSettingValue<bool>("stop-on-desync");
     listenForSettingChanges<bool>("stop-on-desync",[](bool enabled){shrub::stopOnDesync=enabled;});

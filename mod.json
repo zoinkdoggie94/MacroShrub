@@ -8,7 +8,7 @@
   },
   "id": "zoinkdoggie94.macroshrub",
   "name": "MacroShrub",
-  "version": "v0.1.0-alpha.11",
+  "version": "v0.1.0-alpha.12",
   "developer": "zoinkdoggie94",
   "description": "Standalone replay tools",
   "settings": {
@@ -25,7 +25,8 @@
     "hitboxes": {
       "type": "bool",
       "name": "Show hitboxes",
-      "default": false
+      "default": false,
+      "description": "Temporary hitbox overlay for the current level. Automatically clears when leaving or stopping assistance."
     },
     "end-behavior": {
       "type": "string",
@@ -90,7 +91,8 @@
     "live-forecast": {
       "type": "bool",
       "name": "Approximate live trajectory preview",
-      "default": false
+      "default": false,
+      "description": "Temporary cyan movement preview for the current level. Automatically clears when leaving or stopping assistance."
     },
     "secret-mode": {
       "type": "bool",

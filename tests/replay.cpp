@@ -109,5 +109,10 @@ int main() {
     gdr2.insert(gdr2.end(),{0,0,0,0,0,1,1,0,0,0,2,2,3,4});
     auto imported=importGdr2Bytes(gdr2);check(imported.inputs.size()==2&&imported.inputs[0].tick==1&&imported.inputs[0].down&&imported.inputs[1].tick==3&&!imported.inputs[1].down);
     for(size_t n=0;n<gdr2.size();++n)rejects([&]{importGdr2Bytes(std::span(gdr2).first(n));});
+    // Normal-mode and nested full restarts must never be mistaken for a practice checkpoint.
+    for(bool practice:{false,true})for(bool checkpoint:{false,true})for(bool restarting:{false,true})
+        check(cancelAutoForCheckpoint(practice,checkpoint,restarting)==(practice&&checkpoint&&!restarting));
+    for(bool active:{false,true})for(bool pending:{false,true})for(bool failed:{false,true})for(bool due:{false,true})
+        check(retryAutoAttempt(active,pending,failed,due)==(active&&pending&&failed&&due));
     std::cout<<"Replay tests passed\n";
 }

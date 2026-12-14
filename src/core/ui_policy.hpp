@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 namespace precision {
+// A normal reset may invoke the checkpoint hook internally, even with no checkpoint.
+inline bool cancelAutoForCheckpoint(bool practice,bool checkpoint,bool restarting){return practice && checkpoint && !restarting;}
+inline bool retryAutoAttempt(bool active,bool pending,bool failed,bool due){return active && pending && failed && due;}
 inline bool wantsProtection(bool manual,bool automatic,bool assisted){return manual||(automatic&&assisted);}
 class TapSequence {
     unsigned count=0;
