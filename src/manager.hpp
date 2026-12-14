@@ -136,11 +136,11 @@ class Manager : public ActionPopup {
     }
     void importMacro() {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before importing");
-        async::spawn(file::pick(file::PickMode::OpenFile,file::FilePickOptions{.filters={{.description="MacroShrub / input-only GDR JSON",.files={"*.shrub","*.json"}}}}),[self=Ref(this)](file::PickResult result){
+        async::spawn(file::pick(file::PickMode::OpenFile,file::FilePickOptions{.filters={{.description="MacroShrub / GDR / GDR2 / TTR3",.files={"*.shrub","*.json","*.gdr","*.gdr2","*.ttr3"}}}}),[self=Ref(this)](file::PickResult result){
             if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
             try {
                 if(session.mode!=Mode::Idle)throw std::runtime_error("Import cancelled because recording or playback started");
-                auto path=std::filesystem::path(result.unwrap()->string());auto r=path.extension()==".json"?importGdr(path):precision::readMacro(path);
+                auto path=std::filesystem::path(result.unwrap()->string());auto r=importAny(path);
                 if(r.inputs.empty())throw std::runtime_error("This macro contains no inputs");
                 auto name=precision::macroName(path.stem().string());
                 self->preserveDraft();session.stop();session.replay=std::move(r);session.name=std::move(name);session.savedPath.clear();session.dirty=true;

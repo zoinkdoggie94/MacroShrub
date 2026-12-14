@@ -1,4 +1,5 @@
 #pragma once
+#include "core/import_formats.hpp"
 namespace shrub {
 precision::Replay importGdr(std::filesystem::path const& path) {
     if(std::filesystem::file_size(path)>8*1024*1024)throw std::runtime_error("GDR JSON exceeds 8 MiB");
@@ -29,5 +30,16 @@ precision::Replay importGdr(std::filesystem::path const& path) {
         replay.inputs.push_back({uint64_t(frame.unwrap()),uint8_t(player.unwrap()),uint8_t(button.unwrap()-1),down.unwrap()});
     }
     precision::validate(replay);return replay;
+}
+precision::Replay importAny(std::filesystem::path const& path){
+    auto n=std::filesystem::file_size(path);if(n>100000000||n<3)throw std::runtime_error("Invalid macro file size");
+    std::ifstream in(path,std::ios::binary);std::vector<uint8_t> bytes(static_cast<size_t>(n));if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(n)))throw std::runtime_error("Cannot read macro");
+    auto head=std::string_view(reinterpret_cast<char const*>(bytes.data()),std::min<size_t>(4,bytes.size()));
+    if(head=="PCR1")return precision::decode(bytes);
+    if(head.starts_with("GDR"))return precision::importGdr2Bytes(bytes);
+    if(head=="TTR3")return precision::importTtr3Bytes(bytes);
+    auto first=std::find_if(bytes.begin(),bytes.end(),[](uint8_t c){return c!=' '&&c!='\r'&&c!='\n'&&c!='\t';});
+    if(first!=bytes.end()&&*first=='{')return importGdr(path);
+    throw std::runtime_error("Unsupported binary macro. Convert to input-only GDR JSON or GDR2 first.");
 }
 }
