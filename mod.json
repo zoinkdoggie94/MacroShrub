@@ -91,6 +91,12 @@
       "type": "bool",
       "name": "Approximate live trajectory preview",
       "default": false
+    },
+    "secret-mode": {
+      "type": "bool",
+      "name": "Secret Mode",
+      "description": "Hide the Macros pause button. Tap the right quarter of the pause screen five times quickly to open MacroShrub. Disable here if needed.",
+      "default": false
     }
   },
   "resources": {

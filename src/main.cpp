@@ -58,7 +58,12 @@ struct Session {
         closeJournal();mode=Mode::Idle; cursor=0; stepping=false; pendingSteps=0; speed=1.f; }
 };
 Session session;
-bool hitboxes=false,stopOnDesync=false,showForecast=false;
+bool hitboxes=false,stopOnDesync=false,showForecast=false,managerOpen=false;
+bool secretMode(){return Mod::get()->getSettingValue<bool>("secret-mode");}
+bool safeRequested(bool assisted){return Mod::get()->getSettingValue<bool>("safe-mode") || (assisted && Mod::get()->getSettingValue<bool>("auto-safe-mode"));}
+void protectIfRequested(PlayLayer* p,bool assisted=true){if(safeRequested(assisted))session.protect(p);}
+std::string safetyMode(){return Mod::get()->getSettingValue<bool>("safe-mode")?"On":Mod::get()->getSettingValue<bool>("auto-safe-mode")?"Auto":"Off";}
+void setSafetyMode(std::string const& mode){Mod::get()->setSettingValue<bool>("auto-safe-mode",mode=="Auto");Mod::get()->setSettingValue<bool>("safe-mode",mode=="On");}
 std::string endBehavior="Release";
 void alert(std::string const& message) { FLAlertLayer::create("MacroShrub",message,"OK")->show(); }
 // Never overwrite a saved macro. Each save receives a fresh unique filename.
@@ -129,7 +134,7 @@ void controlPlay() {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback first");
         if(session.dirty)save();
         session.closeJournal();session.error.clear();session.firstMismatch.clear();session.lateInputs=0;session.positionMismatches=0;
-        session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play; p->resetLevelFromStart(); session.protect(p);
+        session.speed=1.f;session.stepping=false;session.pendingSteps=0;session.mode=Mode::Play; p->resetLevelFromStart(); protectIfRequested(p);
 }
 void controlBranch(std::string name) {
     auto p=PlayLayer::get();
@@ -141,7 +146,7 @@ void controlBranch(std::string name) {
     if(tick!=session.frame)throw std::runtime_error("Playback clock is not aligned");
     auto prefix=precision::branchPrefix(session.replay,session.cursor,tick);
     if(session.dirty && !session.replay.inputs.empty())save();
-    session.protect(p);
+    protectIfRequested(p);
     session.replay=std::move(prefix);session.name=precision::macroName(name);session.recordingName=session.name;session.savedPath.clear();
     session.dirty=true;session.mode=Mode::Record;session.endApplied=false;session.pausedAtEnd=false;session.stepping=false;session.pendingSteps=0;session.speed=1.f;
     try{startJournal();}catch(...){session.stop();throw;}
@@ -161,17 +166,62 @@ void controlStop() {
 #include "editor.hpp"
 #include "gdr.hpp"
 #include "manager.hpp"
+namespace shrub {
+class PauseAccess : public CCLayer {
+    unsigned taps=0;
+    bool tracking=false;
+    CCPoint origin{};
+    std::chrono::steady_clock::time_point last{};
+    bool inRightQuarter(CCPoint p) const {
+        auto size=CCDirector::sharedDirector()->getWinSize();
+        return p.x>=size.width*.75f && p.x<=size.width && p.y>=0 && p.y<=size.height;
+    }
+    void sync(float) {
+        if(auto p=getParent())if(auto menu=typeinfo_cast<CCMenu*>(p->getChildByID("macroshrub-pause-menu"))){
+            menu->setVisible(!secretMode());menu->setEnabled(!secretMode());
+        }
+    }
+public:
+    static PauseAccess* create(){
+        auto p=new PauseAccess;
+        if(!p->init()){delete p;return nullptr;}
+        p->autorelease();p->setTouchEnabled(true);p->schedule(schedule_selector(PauseAccess::sync),.15f);return p;
+    }
+    void registerWithTouchDispatcher() override {
+        CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this,-500,false);
+    }
+    bool ccTouchBegan(CCTouch* touch,CCEvent*) override {
+        if(!secretMode() || managerOpen || !getParent() || !getParent()->isVisible()){taps=0;return false;}
+        if(tracking){taps=0;return false;}
+        origin=touch->getLocation();
+        if(!inRightQuarter(origin)){taps=0;return false;}
+        tracking=true;return true;
+    }
+    void ccTouchEnded(CCTouch* touch,CCEvent*) override {
+        if(!tracking)return;tracking=false;
+        auto point=touch->getLocation();
+        if(!secretMode() || managerOpen || !inRightQuarter(point) || std::abs(point.x-origin.x)>12 || std::abs(point.y-origin.y)>12){taps=0;return;}
+        auto now=std::chrono::steady_clock::now();
+        if(now-last>std::chrono::milliseconds(1200))taps=0;
+        last=now;
+        if(++taps==5){taps=0;if(auto popup=Manager::create())popup->show();}
+    }
+    void ccTouchCancelled(CCTouch*,CCEvent*) override {tracking=false;taps=0;}
+};
+}
 class $modify(ShrubPause,PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
         if(getChildByID("macroshrub-pause-menu"))return;
         auto menu=CCMenu::create();menu->setID("macroshrub-pause-menu");menu->setPosition({0,0});
-        auto background=NineSlice::create("rounded.png"_spr);background->setContentSize({80,28});background->setColor({42,52,68});
-        auto label=CCLabelBMFont::create("Macros","bigFont.fnt");label->setScale(.35f);label->setPosition({40,14});background->addChild(label);
+        auto background=NineSlice::create("rounded.png"_spr);background->setContentSize({76,26});background->setColor({35,48,61});
+        shrub::textAt(background,"Macros",38,13,.64f,68,{239,244,250});
         auto item=CCMenuItemSpriteExtra::create(background,this,menu_selector(ShrubPause::open));
         item->setPosition({55,25});menu->addChild(item);addChild(menu);
+        menu->setVisible(!shrub::secretMode());menu->setEnabled(!shrub::secretMode());
+        if(auto gesture=shrub::PauseAccess::create()){gesture->setID("macroshrub-pause-access");addChild(gesture);}
     }
-    void open(CCObject*) { if(auto popup=shrub::Manager::create()) popup->show(); }
+    void open(CCObject*) { if(!shrub::secretMode()&&!shrub::managerOpen)if(auto popup=shrub::Manager::create()) popup->show(); }
 };
 class $modify(ShrubGame,GJBaseGameLayer) {
     void update(float dt) {
@@ -181,13 +231,13 @@ class $modify(ShrubGame,GJBaseGameLayer) {
             if(shrub::capture.failed()){if(s.mode==shrub::Mode::Play){s.error=shrub::capture.message();s.stop();}shrub::capture.acknowledgeFailure();}
         }
         if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==static_cast<GJBaseGameLayer*>(this) && (s.stepping || s.speed!=1.f)) {
-            if(!s.protectedAttempt) s.protect(PlayLayer::get());
+            if(!s.protectedAttempt) shrub::protectIfRequested(PlayLayer::get());
             if(s.stepping) {if(!s.pendingSteps)return;--s.pendingSteps;dt=1.f/240.f;}
             else dt*=s.speed;
         }
         GJBaseGameLayer::update(dt);
         if(auto p=PlayLayer::get();p && static_cast<GJBaseGameLayer*>(p)==this){
-            if(shrub::showForecast && !s.protectedAttempt)s.protect(p);
+            if(shrub::showForecast && !s.protectedAttempt)shrub::protectIfRequested(p);
             shrub::forecast.update(p,shrub::showForecast && !shrub::capture.active());
             if(shrub::capture.active()){
                 shrub::capture.update(p,uint64_t(p->m_gameState.m_currentProgress));
@@ -301,8 +351,7 @@ class $modify(ShrubPlay,PlayLayer) {
             try {shrub::save();s.replay.inputs.clear();s.replay.probes.clear();s.replay.endTick=0;s.savedPath.clear();s.dirty=true;}
             catch(std::exception const& e) {s.error=e.what();s.stop();}
         }
-        if(s.mode==shrub::Mode::Play || shrub::showForecast || s.stepping || s.speed!=1.f || Mod::get()->getSettingValue<bool>("safe-mode") ||
-            ((s.mode==shrub::Mode::Record || shrub::hitboxes) && Mod::get()->getSettingValue<bool>("auto-safe-mode"))) s.protect(this);
+        shrub::protectIfRequested(this,s.mode!=shrub::Mode::Idle || shrub::showForecast || shrub::hitboxes || s.stepping || s.speed!=1.f);
         s.injecting=true;PlayLayer::resetLevel();s.injecting=false;s.frame=m_gameState.m_currentProgress;
         if(s.mode==shrub::Mode::Record && !(m_isPracticeMode && getLastCheckpoint()))
             try{shrub::startJournal();}catch(std::exception const&e){s.error=e.what();s.stop();}
@@ -378,7 +427,7 @@ $on_mod(Loaded) {
     shrub::endBehavior=Mod::get()->getSettingValue<std::string>("end-behavior");
     listenForSettingChanges<std::string>("end-behavior",[](std::string const& value){shrub::endBehavior=value;});
     shrub::showForecast=Mod::get()->getSettingValue<bool>("live-forecast");
-    listenForSettingChanges<bool>("live-forecast",[](bool enabled){shrub::showForecast=enabled;if(auto p=PlayLayer::get()){if(enabled)shrub::session.protect(p);else shrub::forecast.update(p,false);}});
+    listenForSettingChanges<bool>("live-forecast",[](bool enabled){shrub::showForecast=enabled;if(auto p=PlayLayer::get()){if(enabled)shrub::protectIfRequested(p);else shrub::forecast.update(p,false);}});
     shrub::stopOnDesync=Mod::get()->getSettingValue<bool>("stop-on-desync");
     listenForSettingChanges<bool>("stop-on-desync",[](bool enabled){shrub::stopOnDesync=enabled;});
     shrub::hitboxes=Mod::get()->getSettingValue<bool>("hitboxes");
@@ -392,7 +441,7 @@ $on_mod(Loaded) {
     listenForSettingChanges<bool>("safe-mode",[](bool enabled){if(enabled)shrub::session.protect(PlayLayer::get());});
     listenForSettingChanges<bool>("auto-safe-mode",[](bool enabled){
         auto& s=shrub::session;
-        if(enabled && (s.mode!=shrub::Mode::Idle || shrub::hitboxes || s.stepping || s.speed!=1.f))s.protect(PlayLayer::get());
+        if(enabled && (s.mode!=shrub::Mode::Idle || shrub::hitboxes || shrub::showForecast || s.stepping || s.speed!=1.f))s.protect(PlayLayer::get());
     });
 
 }
@@ -403,11 +452,11 @@ $on_mod(Loaded) {
         listenForKeybindSettingPresses(name,[key=std::string(name)](Keybind const&,bool down,bool repeat,double){
             auto p=PlayLayer::get();if(!p || !down || repeat)return;
             try {
-                if(key=="key-menu"){p->pauseGame(false);if(auto menu=shrub::Manager::create())menu->show();}
+                if(key=="key-menu"){if(shrub::secretMode())return;p->pauseGame(false);if(auto menu=shrub::Manager::create())menu->show();}
                 else if(key=="key-record")shrub::controlRecord();
                 else if(key=="key-play")shrub::controlPlay();
                 else if(key=="key-stop")shrub::controlStop();
-                else {auto& s=shrub::session;s.stepping=true;s.pendingSteps=1;s.protect(p);}
+                else {auto& s=shrub::session;s.stepping=true;s.pendingSteps=1;shrub::protectIfRequested(p);}
             }catch(std::exception const&e){shrub::alert(e.what());}
         });
     }
