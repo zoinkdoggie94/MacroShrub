@@ -14,6 +14,7 @@ class Manager : public ActionPopup {
     enum class Page {Recorder,Library,Details,Manage,Tools,Settings,SettingsAdvanced,Showcase,Capture};
     std::string lastVideoStatus;
     bool lastVideoReady=false;
+    
     bool lastVideoActive=false;
     void pollCapture(float){if(page==Page::Capture && (lastVideoStatus!=capture.message() || lastVideoReady!=capture.ready() || lastVideoActive!=capture.active()))refresh();}
     Page page=Page::Recorder;
@@ -184,37 +185,58 @@ class Manager : public ActionPopup {
     void refresh() {
         if(!content)return;
         searchBox=nullptr;content->removeAllChildren();clearActions();
-        setTitle("MacroShrub","chatFont.fnt",.95f,19.f);
-        bool macros=page==Page::Library||page==Page::Details||page==Page::Manage;
-        bool tools=page==Page::Tools||page==Page::Showcase||page==Page::Capture;
-        bool settingsPage=page==Page::Settings||page==Page::SettingsAdvanced;
-        btn("Home",60,234,94,[this]{openPage(Page::Recorder);},page==Page::Recorder);
-        btn("Macros",160,234,94,[this]{openPage(Page::Library);},macros);
-        btn("Tools",260,234,94,[this]{openPage(Page::Tools);},tools);
-        btn("Settings",360,234,94,[this]{openPage(Page::Settings);},settingsPage);
+        setTitle("","chatFont.fnt",.95f,19.f);
+        if(page==Page::Recorder){
+            leftText(content,"MacroShrub",24,254,.92f,190,{238,241,245});
+            link("Tools",295,254,58,[this]{openPage(Page::Tools);});
+            link("Settings",365,254,70,[this]{openPage(Page::Settings);});
+        }else{
+            std::string heading=page==Page::Library?"Macros":page==Page::Details?"Macro":page==Page::Manage?"Manage macro":page==Page::Tools?"Tools":page==Page::Capture?"Video":page==Page::Showcase?"Recorded path":page==Page::SettingsAdvanced?"Advanced settings":"Settings";
+            leftText(content,heading,24,254,.92f,230,{238,241,245});
+            link("Back",365,254,70,[this]{openPage(Page::Recorder);});
+        }
+        auto line=CCLayerColor::create({48,52,62,255},372,1);line->setPosition({24,233});content->addChild(line);
         if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Details)details();else if(page==Page::Manage)manage();else if(page==Page::Tools)toolPage();else if(page==Page::Showcase)showcase();else if(page==Page::Capture)videoPage();else if(page==Page::SettingsAdvanced)advancedSettings();else settings();
-        auto footer=!notice.empty()?notice:!session.error.empty()?session.error:session.protectedAttempt?"Current attempt protected":"MacroShrub";
-        textAt(content,footer,210,10,.44f,386,notice.empty()&&!session.error.empty()?ccColor3B{244,156,141}:ccColor3B{153,174,192});
+        auto footer=!notice.empty()?notice:!session.error.empty()?session.error:"";
+        if(!footer.empty())textAt(content,footer,210,10,.44f,386,notice.empty()&&!session.error.empty()?ccColor3B{244,156,141}:ccColor3B{153,174,192});
+    }
+    void leftText(CCNode* parent,std::string const& s,float x,float y,float scale,float width,ccColor3B color){
+        auto label=textAt(parent,s,x,y,scale,width,color);label->setAnchorPoint({0,.5f});
+    }
+    void link(std::string const& s,float x,float y,float w,std::function<void()> fn){
+        auto item=action(m_buttonMenu,"",x,y,w,std::move(fn),false,true,24);
+        auto bg=item->getNormalImage();if(bg)bg->setColor({22,25,31});
+        textAt(item,s,w/2,12,.59f,w-6,{159,169,184});
     }
     void recorder() {
-        auto const&r=session.replay;
+        auto const& r=session.replay;
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
-        panel(14,151,392,64);
-        auto status=capture.active()?"Capturing video":session.mode==Mode::Record?"Recording":session.mode==Mode::Play?"Playing":session.dirty&&has?"Unsaved":has?"Saved macro":"Ready";
-        textAt(content,status,210,201,.51f,378,session.mode==Mode::Record?ccColor3B{244,156,141}:ccColor3B{112,209,187});
-        label(session.name.empty()?"No macro selected":session.name,210,182,.86f,378);
-        hint(has?fmt::format("{}  /  {}  /  {} inputs",r.levelName,duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()):"Record a new macro or choose one from your library.",210,163);
-        if(idle && !session.stepping && session.speed==1.f){
-            action(m_buttonMenu,"Record",112,124,188,[this]{startRecording();},true,true,34);
-            action(m_buttonMenu,"Play",308,124,188,[this]{controlPlay();notice="Close this menu, then resume to play.";refresh();},false,has,34);
-        }else{
-            action(m_buttonMenu,session.mode==Mode::Record?"Save & stop":session.mode==Mode::Play?"Stop playback":"Reset speed / stepping",210,124,384,[this]{controlStop();notice="Stopped. Recording preserved.";refresh();},true,true,34);
+        bool modified=session.stepping||session.speed!=1.f;
+        auto status=session.mode==Mode::Record?"Recording":session.mode==Mode::Play?"Playback":modified?"Assisted":"Idle";
+        leftText(content,"Mode",24,213,.55f,90,{157,166,181});
+        panel(24,164,372,35,{31,35,43});
+        auto modeButton=[this](std::string const& label,float x,bool active,bool enabled,std::function<void()> fn){
+            action(m_buttonMenu,label,x,181.5f,118,std::move(fn),active,enabled,29);
+        };
+        modeButton("Idle",88,idle&&!modified,true,[this]{if(session.mode!=Mode::Idle||session.stepping||session.speed!=1.f){controlStop();notice="Stopped";}refresh();});
+        modeButton("Record",210,session.mode==Mode::Record,idle,[this]{startRecording();});
+        modeButton("Play",332,session.mode==Mode::Play,idle&&has,[this]{controlPlay();notice="Resume to play";refresh();});
+        leftText(content,"Macro",24,146,.55f,120,{157,166,181});
+        auto choose=action(m_buttonMenu,"",210,118,372,[this]{openPage(Page::Library);},false,true,38);
+        leftText(choose,session.name.empty()?"Choose a macro":session.name,12,25,.72f,310,{238,241,245});
+        leftText(choose,has?fmt::format("{}  /  {} inputs",duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()):"No recording selected",12,11,.46f,310,{150,160,175});
+        textAt(choose,">",350,19,.72f,20,{150,160,175});
+        if(session.mode==Mode::Record)action(m_buttonMenu,"Save & stop",210,67,372,[this]{controlStop();notice="Saved";refresh();},true,true,30);
+        else if(session.mode==Mode::Play)action(m_buttonMenu,"Stop playback",210,67,372,[this]{controlStop();notice="Stopped";refresh();},true,true,30);
+        else {
+            link("New recording",89,67,130,[this]{startRecording();});
+            link("Save copy",210,67,112,[this]{if(session.replay.inputs.empty())throw std::runtime_error("Record a macro first");namedSave();});
+            link("Edit",336,67,100,[this]{if(session.replay.inputs.empty())throw std::runtime_error("Choose a macro first");if(auto editor=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))editor->show();});
         }
-        btn("My macros",112,86,188,[this]{openPage(Page::Library);});
-        btn("Save a copy",308,86,188,[this]{namedSave();},false,has&&session.mode!=Mode::Play);
-        btn("Safe Mode: "+safetyMode(),112,53,188,[this]{openPage(Page::Settings);});
-        hint(session.protectedAttempt?"Protected until full restart":"Current attempt not protected",308,53,184);
-        hint(session.mode==Mode::Record?"Resume to record; return here to save.":session.mode==Mode::Play?"Resume to play; return here to stop.":"Advanced controls and video are in Tools.",210,27);
+        auto line=CCLayerColor::create({48,52,62,255},372,1);line->setPosition({24,44});content->addChild(line);
+        leftText(content,std::string("Safe Mode  ")+safetyMode(),24,28,.52f,180,{session.protectedAttempt?static_cast<GLubyte>(107):static_cast<GLubyte>(156),session.protectedAttempt?static_cast<GLubyte>(191):static_cast<GLubyte>(166),session.protectedAttempt?static_cast<GLubyte>(166):static_cast<GLubyte>(181)});
+        if(session.protectedAttempt)textAt(content,"Protected attempt",330,28,.47f,132,{107,191,166});
+        else textAt(content,status,330,28,.47f,132,{156,166,181});
     }
     void library() {
         searchBox=TextInput::create(CCSize{276,26},"Search macros","chatFont.fnt");searchBox->setString(query);searchBox->setPosition({152,200});content->addChild(searchBox);
@@ -226,10 +248,11 @@ class Manager : public ActionPopup {
         auto pages=bounds.pages,begin=bounds.begin,end=bounds.end;
         for(size_t n=begin;n<end;++n){
             auto const&e=entries[visible[n]];float y=136.f-38.f*float(n-begin);
-            auto item=action(m_buttonMenu,"",210,y,384,[this,path=e.path]{rememberLibrary();selected=path;page=Page::Details;notice.clear();refresh();},false,true,34);
+            auto item=action(m_buttonMenu,"",210,y,372,[this,path=e.path]{rememberLibrary();selected=path;page=Page::Details;notice.clear();refresh();},false,true,34);
             auto title=(favorite(e.path)?"* ":"")+displayName(e);
-            textAt(item,title,192,23,.62f,362,{239,244,250});
-            hintRow(item,e.error.empty()?fmt::format("{}  /  {}  /  {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable macro",192,9,362);
+            leftText(item,title,12,23,.68f,330,{239,244,250});
+            leftText(item,e.error.empty()?fmt::format("{}  /  {}  /  {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable macro",12,9,.43f,330,{153,174,192});
+            textAt(item,">",350,17,.62f,18,{153,174,192});
         }
         if(visible.empty())hint(query.empty()&&!currentLevel&&!favoritesOnly?"No saved macros. Record one or import a file.":"No matching macros.",210,98);
         action(m_buttonMenu,"<",36,25,42,[this]{rememberLibrary();if(libraryPage)--libraryPage;refresh();},false,libraryPage>0,22);

@@ -1,11 +1,9 @@
-MacroShrub alpha.9 — interface repair and simplification
+MacroShrub alpha.10 — compact replay interface
 
-- Rebuilt Home, Macros, Tools and Settings; no new replay engine changes.
-- Fixed overflowing library rows by replacing the broken scrolling container with bounded pages of three recordings.
-- Select a recording to see Play, Load, Edit and Manage actions. Old numeric names are shown with a readable level label.
-- Safe Mode explicitly offers Auto, On and Off. Off applies after a full level restart; existing protected attempts stay protected, and the game's own Test Mode is independent.
-- Secret Mode hides the pause button and enables five quick taps in the right quarter of the pause screen. Turn it off in Geode settings if needed.
-- Native iOS document picker exports actual completed video, macro and GIF files rather than the Geode temp.file placeholder.
-- Added automated safety-policy, gesture and pagination regression checks.
+- Replaced full-width navigation tabs and dashboard cards with a compact Idle / Record / Play selector, one macro selector, and subtle text actions.
+- File management, tools and settings are separate views rather than always-visible controls.
+- Neutral charcoal palette, quieter labels and consistent left-aligned macro rows.
+- Preserves alpha.9's fixed library pagination, Secret Mode and native iOS export.
+- UI inspiration: EclipseMenu's replay state and filesystem selector; Vbot's compact session controls. Original implementation, no source code copied.
 
-This is an alpha; physical iPad testing is still needed for the new gesture, layout and export picker.
+All gameplay hooks are unchanged from alpha.9. In-game visual and interaction testing is still required.
