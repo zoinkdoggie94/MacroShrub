@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <ReplayKit/ReplayKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #include <string>
 #include "native_capture.hpp"
 namespace {
@@ -72,3 +73,28 @@ extern "C" bool shrub_native_start(const char* path){
 extern "C" void shrub_native_stop(){stopNative();}
 extern "C" int shrub_native_state(){if(state==2 && ![RPScreenRecorder sharedRecorder].recording)fail(@"System recording was interrupted");return state;}
 extern "C" const char* shrub_native_status(){return status.c_str();}
+
+extern "C" bool shrub_native_export(const char* path){
+    NSString* filename=path?[NSString stringWithUTF8String:path]:nil;
+    if(!filename || ![[NSFileManager defaultManager] fileExistsAtPath:filename])return false;
+    NSURL* source=[NSURL fileURLWithPath:filename];
+    if(@available(iOS 14.0,*)){
+        UIWindow* window=nil;
+        for(UIScene* scene in UIApplication.sharedApplication.connectedScenes){
+            if(scene.activationState!=UISceneActivationStateForegroundActive || ![scene isKindOfClass:[UIWindowScene class]])continue;
+            for(UIWindow* candidate in ((UIWindowScene*)scene).windows)if(candidate.isKeyWindow){window=candidate;break;}
+            if(window)break;
+        }
+        if(!window)window=UIApplication.sharedApplication.keyWindow;
+        UIViewController* controller=window.rootViewController;
+        while(controller.presentedViewController)controller=controller.presentedViewController;
+        if(!controller || controller.isBeingDismissed || [controller isKindOfClass:[UIDocumentPickerViewController class]])return false;
+        // Export the real, already-written file. The provider handles copying and naming.
+        UIDocumentPickerViewController* picker=[[UIDocumentPickerViewController alloc] initForExportingURLs:@[source] asCopy:YES];
+        picker.shouldShowFileExtensions=YES;
+        picker.allowsMultipleSelection=NO;
+        [controller presentViewController:picker animated:YES completion:nil];
+        return true;
+    }
+    return false;
+}
