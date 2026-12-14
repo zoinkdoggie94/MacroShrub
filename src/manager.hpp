@@ -11,7 +11,7 @@ struct LibraryEntry {
     uintmax_t bytes=0;
 };
 class Manager : public ActionPopup {
-    enum class Page {Recorder,Library,Settings,Showcase,Capture};
+    enum class Page {Recorder,Library,Details,Manage,Tools,Settings,SettingsAdvanced,Showcase,Capture};
     bool advanced=false;
     std::string lastVideoStatus;
     bool lastVideoReady=false;
@@ -20,7 +20,8 @@ class Manager : public ActionPopup {
     Page page=Page::Recorder;
     std::vector<LibraryEntry> entries;
     inline static std::map<std::filesystem::path,LibraryEntry> metadata;
-    size_t libraryLimit=60;
+    size_t libraryPage=0;
+    static constexpr size_t pageSize=3;
     std::vector<size_t> visible;
     std::filesystem::path selected,trashed;
     std::string query=Mod::get()->getSavedValue<std::string>("library-query",""),notice;
@@ -29,16 +30,14 @@ class Manager : public ActionPopup {
     static void setFavorite(std::filesystem::path const& path,bool value){Mod::get()->setSavedValue("macro-favorite:"+path.filename().string(),value);}
     bool currentLevel=Mod::get()->getSavedValue<bool>("library-level-filter",false),alphabetical=Mod::get()->getSavedValue<bool>("library-sort-name",false);
     CCNode* content=nullptr;
-    ScrollLayer* list=nullptr;
     TextInput* searchBox=nullptr;
-    float scroll=Mod::get()->getSavedValue<float>("library-scroll",0.f);
+
     void onClose(CCObject* sender) override {
         unschedule(schedule_selector(Manager::pollCapture));
-        if(list)scroll=list->getScrollFromTop();
+        managerOpen=false;
         if(searchBox)query=searchBox->getString();
         Mod::get()->setSavedValue("library-selection",selected.filename().string());
         Mod::get()->setSavedValue("library-query",query);
-        Mod::get()->setSavedValue("library-scroll",scroll);
         Mod::get()->setSavedValue("library-favorites-only",favoritesOnly);
         Mod::get()->setSavedValue("library-level-filter",currentLevel);
         Mod::get()->setSavedValue("library-sort-name",alphabetical);
@@ -91,7 +90,7 @@ class Manager : public ActionPopup {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop the current recording or playback first");
         auto suggested=defaultName();
         NameDialog::show("Name your recording",suggested,[self=Ref(this)](std::string name){
-            controlRecord(name);self->notice="Recording from the beginning. Resume the level.";self->refresh();
+            controlRecord(name);self->notice="Close this menu, then resume to record.";self->refresh();
         });
     }
     void rename(bool duplicate) {
@@ -103,7 +102,7 @@ class Manager : public ActionPopup {
             auto dest=directory()/(name+".shrub");
             if(duplicate)std::filesystem::copy_file(e.path,dest);else {std::filesystem::rename(e.path,dest);if(favorite(e.path)){setFavorite(dest,true);setFavorite(e.path,false);}}
             if(!duplicate && session.savedPath==e.path){session.savedPath=dest;session.name=name;}
-            self->selected=dest;self->notice=duplicate?"Copy saved":"Macro renamed";self->scan();self->refresh();
+            self->selected=dest;self->notice=duplicate?"Copy saved":"Macro renamed";self->scan();self->page=Page::Details;self->refresh();
         });
     }
     void remove() {
@@ -115,7 +114,7 @@ class Manager : public ActionPopup {
                 auto trash=directory()/"Trash";std::filesystem::create_directories(trash);
                 auto dest=precision::availablePath(trash,e.name);std::filesystem::rename(e.path,dest);self->trashed=dest;
                 if(session.savedPath==e.path){session.savedPath.clear();if(!session.dirty){session.replay={};session.name.clear();}}
-                setFavorite(e.path,false);self->notice="Moved to Trash. Restore it in Settings.";self->selected.clear();self->scan();self->refresh();
+                setFavorite(e.path,false);self->notice="Moved to Trash. Restore it in Settings.";self->selected.clear();self->scan();self->page=Page::Library;self->refresh();
             }catch(std::exception const& ex){alert(ex.what());}
         });
     }
@@ -130,7 +129,7 @@ class Manager : public ActionPopup {
         if(session.mode!=Mode::Idle)throw std::runtime_error("Stop recording or playback before loading another macro");
         auto e=chosen();rememberLibrary();load(e.path);notice="Loaded: "+session.name;
         page=Page::Recorder;
-        if(playNow){try{controlPlay();notice="Playback ready. Resume the level.";}catch(...){refresh();throw;}}
+        if(playNow){try{controlPlay();notice="Close this menu, then resume to play.";}catch(...){refresh();throw;}}
         refresh();
     }
     void importMacro() {
@@ -143,11 +142,16 @@ class Manager : public ActionPopup {
                 if(r.inputs.empty())throw std::runtime_error("This macro contains no inputs");
                 auto name=precision::macroName(path.stem().string());
                 self->preserveDraft();session.stop();session.replay=std::move(r);session.name=std::move(name);session.savedPath.clear();session.dirty=true;
-                save();self->selected=session.savedPath;self->notice="Imported: "+session.name;self->scan();self->refresh();
+                save();self->selected=session.savedPath;self->notice="Imported: "+session.name;self->scan();self->page=Page::Details;self->refresh();
             }catch(std::exception const&e){alert(e.what());}
         });
     }
     void exportReplay(precision::Replay replay) {
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+        auto folder=directory()/"Exports";std::filesystem::create_directories(folder);
+        auto path=precision::availablePath(folder,session.name.empty()?"Macro":session.name);precision::writeMacro(path,replay);
+        if(!shrub_native_export(path.string().c_str()))throw std::runtime_error("Could not open the iOS export picker");return;
+#endif
         async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="MacroShrub replay",.files={"*.shrub"}}}}),[replay=std::move(replay)](file::PickResult result){
             if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
             try{auto path=std::filesystem::path(result.unwrap()->string());if(path.extension()!=".shrub")path+=".shrub";precision::writeMacro(path,replay);alert("Macro exported");}
@@ -164,91 +168,116 @@ class Manager : public ActionPopup {
             visible.push_back(i);
         }
     }
-    void rememberLibrary(){if(list)scroll=list->getScrollFromTop();if(searchBox)query=searchBox->getString();}
+    void rememberLibrary(){if(searchBox)query=searchBox->getString();}
+    void openPage(Page next) {
+        rememberLibrary();page=next;notice.clear();if(next==Page::Library)scan();refresh();
+    }
+    void panel(float x,float y,float w,float h,ccColor3B color={28,38,49}){
+        auto bg=NineSlice::create("rounded.png"_spr);bg->setContentSize({w,h});bg->setColor(color);bg->setAnchorPoint({0,0});bg->setPosition({x,y});content->addChild(bg);
+    }
+    void hint(std::string const& text,float x,float y,float width=380){textAt(content,text,x,y,.46f,width,{153,174,192});}
+    void section(std::string const& text,float x,float y){textAt(content,text,x,y,.65f,380,{235,242,250});}
+    static std::string displayName(LibraryEntry const& e){
+        if(!e.name.empty()&&std::all_of(e.name.begin(),e.name.end(),[](unsigned char c){return c>='0'&&c<='9';}))return (e.level.empty()?"Untitled macro":e.level)+" - "+e.name.substr(e.name.size()>4?e.name.size()-4:0);
+        return e.name;
+    }
     void refresh() {
         if(!content)return;
-        list=nullptr;searchBox=nullptr;content->removeAllChildren();clearActions();
-        setTitle("MacroShrub","bigFont.fnt",.55f);
-        btn("Recorder",53,234,78,[this]{rememberLibrary();page=Page::Recorder;notice.clear();refresh();},page==Page::Recorder);
-        btn("Library",132,234,72,[this]{rememberLibrary();page=Page::Library;notice.clear();scan();refresh();},page==Page::Library);
-        btn("Editor",207,234,70,[this]{if(session.mode!=Mode::Idle)throw std::runtime_error("Stop before editing");if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();});
-        btn("Showcase",290,234,86,[this]{rememberLibrary();page=Page::Capture;notice.clear();refresh();},page==Page::Showcase||page==Page::Capture);
-        btn("Settings",371,234,70,[this]{rememberLibrary();page=Page::Settings;notice.clear();refresh();},page==Page::Settings);
-        if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Showcase)showcase();else if(page==Page::Capture)videoPage();else settings();
-        auto footer=!notice.empty()?notice:!session.error.empty()?session.error:session.protectedAttempt?"Safe mode: progress is not saved":"Record or play macros from the pause menu";
-        textAt(content,footer,210,9,.43f,386,notice.empty()&&!session.error.empty()?ccColor3B{244,156,141}:ccColor3B{165,184,201});
+        searchBox=nullptr;content->removeAllChildren();clearActions();
+        setTitle("MacroShrub","chatFont.fnt",.95f,19.f);
+        bool macros=page==Page::Library||page==Page::Details||page==Page::Manage;
+        bool tools=page==Page::Tools||page==Page::Showcase||page==Page::Capture;
+        bool settingsPage=page==Page::Settings||page==Page::SettingsAdvanced;
+        btn("Home",60,234,94,[this]{openPage(Page::Recorder);},page==Page::Recorder);
+        btn("Macros",160,234,94,[this]{openPage(Page::Library);},macros);
+        btn("Tools",260,234,94,[this]{openPage(Page::Tools);},tools);
+        btn("Settings",360,234,94,[this]{openPage(Page::Settings);},settingsPage);
+        if(page==Page::Recorder)recorder();else if(page==Page::Library)library();else if(page==Page::Details)details();else if(page==Page::Manage)manage();else if(page==Page::Tools)toolPage();else if(page==Page::Showcase)showcase();else if(page==Page::Capture)videoPage();else if(page==Page::SettingsAdvanced)advancedSettings();else settings();
+        auto footer=!notice.empty()?notice:!session.error.empty()?session.error:session.protectedAttempt?"Current attempt protected":"MacroShrub";
+        textAt(content,footer,210,10,.44f,386,notice.empty()&&!session.error.empty()?ccColor3B{244,156,141}:ccColor3B{153,174,192});
     }
     void recorder() {
-        auto panel=NineSlice::create("rounded.png"_spr);panel->setContentSize({392,64});panel->setColor({30,41,54});panel->setAnchorPoint({0,0});panel->setPosition({14,151});content->addChild(panel);
-        label(session.name.empty()?"Ready to record":session.name,210,201,.86f,378);
         auto const&r=session.replay;
-        label(fmt::format("{}  |  {}  |  {} inputs",r.levelName.empty()?"Open a level to record":r.levelName,duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()),210,179,.48f);
-        auto status=capture.active()?"VIDEO CAPTURE":session.mode==Mode::Record?"RECORDING":session.mode==Mode::Play?"PLAYBACK":session.dirty?"UNSAVED DRAFT":session.savedPath.empty()?"READY":"SAVED";
-        textAt(content,fmt::format("{}  |  {}x{}",status,session.speed,session.stepping?"  |  Frozen":""),210,161,.48f,376,session.mode==Mode::Record?ccColor3B{244,156,141}:session.mode==Mode::Play?ccColor3B{110,217,225}:ccColor3B{176,192,210});
         bool idle=session.mode==Mode::Idle,has=!r.inputs.empty();
+        panel(14,151,392,64);
+        auto status=capture.active()?"Capturing video":session.mode==Mode::Record?"Recording":session.mode==Mode::Play?"Playing":session.dirty&&has?"Unsaved":has?"Saved macro":"Ready";
+        textAt(content,status,210,201,.51f,378,session.mode==Mode::Record?ccColor3B{244,156,141}:ccColor3B{112,209,187});
+        label(session.name.empty()?"No macro selected":session.name,210,182,.86f,378);
+        hint(has?fmt::format("{}  /  {}  /  {} inputs",r.levelName,duration(session.mode==Mode::Record?session.frame:precision::durationTicks(r),r.ticksPerSecond),r.inputs.size()):"Record a new macro or choose one from your library.",210,163);
         if(idle && !session.stepping && session.speed==1.f){
-            btn("Record new",112,128,184,[this]{startRecording();},true);
-            btn("Play macro",308,128,184,[this]{controlPlay();notice="Playback ready. Resume the level.";refresh();},false,has);
+            action(m_buttonMenu,"Record",112,124,188,[this]{startRecording();},true,true,34);
+            action(m_buttonMenu,"Play",308,124,188,[this]{controlPlay();notice="Close this menu, then resume to play.";refresh();},false,has,34);
         }else{
-            btn(session.mode==Mode::Record?"Save & stop":session.mode==Mode::Play?"Stop playback":"Reset speed / stepping",210,128,380,[this]{controlStop();notice="Stopped. Your recording is preserved.";refresh();},true);
+            action(m_buttonMenu,session.mode==Mode::Record?"Save & stop":session.mode==Mode::Play?"Stop playback":"Reset speed / stepping",210,124,384,[this]{controlStop();notice="Stopped. Recording preserved.";refresh();},true,true,34);
         }
-        btn("Save as...",106,93,176,[this]{namedSave();},false,has && session.mode!=Mode::Play);
-        btn("My macros",306,93,192,[this]{page=Page::Library;scan();refresh();});
-        if(!advanced && !session.stepping && session.speed==1.f){
-            btn("Advanced controls",108,61,180,[this]{advanced=true;refresh();});
-            auto protectedNow=session.protectedAttempt;label(protectedNow?"Safe mode active":"Normal gameplay",305,61,.49f,180);
-        }else{
-        btn("Basic",43,61,58,[this]{advanced=false;refresh();});
-        label("Speed",96,61,.42f,48);
-        for(int i=0;i<3;++i){float v=i==0?.25f:i==1?.5f:1.f;
-            btn(fmt::format("{}x",v),167+i*62,61,56,[this,v]{session.speed=v;if(v!=1.f)session.protect(PlayLayer::get());refresh();},session.speed==v);
-        }
-        btn(session.stepping?"Unfreeze":"Freeze",366,61,76,[this]{session.stepping=!session.stepping;session.pendingSteps=0;if(session.stepping)session.protect(PlayLayer::get());refresh();});
-        }
-        if(session.stepping)btn("Queue one frame",210,34,168,[this]{session.pendingSteps=1;notice="One frame queued. Resume the level to advance.";refresh();});
-        else if(session.mode==Mode::Play)btn("Branch recording here",210,34,198,[this]{
-            NameDialog::show("Name branched take",session.name.substr(0,65)+" branch",[self=Ref(this)](std::string name){controlBranch(name);self->notice="Branched take. Resume to record new inputs.";self->refresh();});
-        },true,!capture.active()&&!session.endApplied);
-        else if(!has)label("Tap Record new to create your first macro.",210,35,.47f);
-        else label("Your original recording is always preserved.",210,35,.45f);
+        btn("My macros",112,86,188,[this]{openPage(Page::Library);});
+        btn("Save a copy",308,86,188,[this]{namedSave();},false,has&&session.mode!=Mode::Play);
+        btn("Safe Mode: "+safetyMode(),112,53,188,[this]{openPage(Page::Settings);});
+        hint(session.protectedAttempt?"Protected until full restart":"Current attempt not protected",308,53,184);
+        hint(session.mode==Mode::Record?"Resume to record; return here to save.":session.mode==Mode::Play?"Resume to play; return here to stop.":"Advanced controls and video are in Tools.",210,27);
     }
     void library() {
-        auto detailPanel=CCLayerColor::create({30,41,54,255},150,184);detailPanel->setPosition({256,19});content->addChild(detailPanel);
-        searchBox=TextInput::create(CCSize{174,26},"Search name or level","chatFont.fnt");searchBox->setString(query);searchBox->setPosition({105,200});content->addChild(searchBox);
-        btn("Find",221,200,52,[this]{query=searchBox->getString();scroll=0;refresh();});
-        btn(currentLevel?"This level":"All levels",68,168,100,[this]{query=searchBox->getString();currentLevel=!currentLevel;scroll=0;refresh();},currentLevel);
-        btn(alphabetical?"A-Z":"Newest",156,168,70,[this]{query=searchBox->getString();alphabetical=!alphabetical;sort();scroll=0;refresh();});
-        btn(favoritesOnly?"Starred":"All",227,168,58,[this]{query=searchBox->getString();favoritesOnly=!favoritesOnly;scroll=0;refresh();},favoritesOnly);
-        filterRows();
-        list=ScrollLayer::create(CCSize{232,117});list->setPosition({16,36});content->addChild(list);
-        auto shown=std::min(visible.size(),libraryLimit);bool more=shown<visible.size();
-        auto height=std::max(117.f,float(shown+(more?1:0))*42);list->m_contentLayer->setContentSize({232,height});
-        auto menu=CCMenu::create();menu->setPosition({0,0});list->m_contentLayer->addChild(menu);
-        for(size_t n=0;n<shown;++n){auto e=entries[visible[n]];float y=height-21-42*n;
-            action(menu,"",116,y,228,[this,path=e.path]{query=searchBox->getString();scroll=list->getScrollFromTop();selected=path;refresh();},selected==e.path,true,39);
-            // Labels belong to the row, and therefore follow its press animation and clipping.
-            auto item=static_cast<CCNode*>(menu->getChildren()->lastObject());
-            textAt(item,(favorite(e.path)?"* ":"")+e.name,114,26.5f,.62f,214);
-            auto info=e.error.empty()?fmt::format("{} / {} / {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable file - select for details";
-            textAt(item,info,114,10.5f,.4f,214,{165,184,201});
+        searchBox=TextInput::create(CCSize{276,26},"Search macros","chatFont.fnt");searchBox->setString(query);searchBox->setPosition({152,200});content->addChild(searchBox);
+        btn("Search",353,200,100,[this]{rememberLibrary();libraryPage=0;refresh();});
+        btn(currentLevel?"This level":"All levels",78,169,124,[this]{rememberLibrary();currentLevel=!currentLevel;libraryPage=0;refresh();},currentLevel);
+        btn(alphabetical?"A-Z":"Newest",210,169,124,[this]{rememberLibrary();alphabetical=!alphabetical;sort();libraryPage=0;refresh();});
+        btn(favoritesOnly?"Starred":"All macros",342,169,124,[this]{rememberLibrary();favoritesOnly=!favoritesOnly;libraryPage=0;refresh();},favoritesOnly);
+        filterRows();size_t pages=std::max<size_t>(1,(visible.size()+pageSize-1)/pageSize);libraryPage=std::min(libraryPage,pages-1);
+        auto begin=libraryPage*pageSize,end=std::min(visible.size(),begin+pageSize);
+        for(size_t n=begin;n<end;++n){
+            auto const&e=entries[visible[n]];float y=136.f-38.f*float(n-begin);
+            auto item=action(m_buttonMenu,"",210,y,384,[this,path=e.path]{rememberLibrary();selected=path;page=Page::Details;notice.clear();refresh();},false,true,34);
+            auto title=(favorite(e.path)?"* ":"")+displayName(e);
+            textAt(item,title,192,23,.62f,362,{239,244,250});
+            hintRow(item,e.error.empty()?fmt::format("{}  /  {}  /  {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable macro",192,9,362);
         }
-        if(more)action(menu,fmt::format("Show more ({} of {})",shown,visible.size()),116,height-21-42*shown,228,[this]{rememberLibrary();libraryLimit+=60;refresh();},false,true,39);
-        list->scrollToTop();list->scrollToFromTop(scroll);
-        if(visible.empty())textAt(list->m_contentLayer,query.empty() && !favoritesOnly && !currentLevel?"No recordings here yet":"No matching recordings",116,62,.5f,220);
-        auto it=std::find_if(entries.begin(),entries.end(),[this](auto const&e){return e.path==selected;});
-        bool has=it!=entries.end() && std::any_of(visible.begin(),visible.begin()+shown,[&](size_t n){return entries[n].path==selected;}),valid=has&&it->error.empty();
-        bool idle=session.mode==Mode::Idle;
-        btn(has && favorite(selected)?"Unstar":"Star",294,32,62,[this]{rememberLibrary();setFavorite(selected,!favorite(selected));refresh();},has && favorite(selected),has);
-        label(has?it->name:"Select a recording",332,202,.58f,142);
-        label(has?date(it->created):"Then load or play it",332,182,.42f,142);
-        if(has && !valid)btn("File error",332,156,136,[this]{alert(chosen().error);});
-        else btn("Play macro",332,156,136,[this]{openSelected(true);},true,valid&&idle);
-        btn("Edit macro",332,125,136,[this]{openSelected(false);if(auto e=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))e->show();},false,valid&&idle);
-        btn("Rename",294,94,62,[this]{rename(false);},false,has);
-        btn("Copy",368,94,66,[this]{rename(true);},false,valid);
-        btn("Export",294,63,62,[this]{exportReplay(precision::readMacro(chosen().path));},false,valid);
-        btn("Trash",368,63,66,[this]{remove();},false,has);
-        btn("Import",368,32,66,[this]{importMacro();},false,idle);
+        if(visible.empty())hint(query.empty()&&!currentLevel&&!favoritesOnly?"No saved macros. Record one or import a file.":"No matching macros.",210,98);
+        action(m_buttonMenu,"<",36,25,42,[this]{rememberLibrary();if(libraryPage)--libraryPage;refresh();},false,libraryPage>0,22);
+        action(m_buttonMenu,">",90,25,42,[this]{rememberLibrary();++libraryPage;refresh();},false,libraryPage+1<pages,22);
+        hint(fmt::format("{} / {}   |   {} macros",libraryPage+1,pages,visible.size()),210,25,180);
+        action(m_buttonMenu,"Import",357,25,96,[this]{importMacro();},false,session.mode==Mode::Idle,22);
+    }
+    void hintRow(CCNode* item,std::string const& text,float x,float y,float width){textAt(item,text,x,y,.43f,width,{153,174,192});}
+    void details(){
+        auto e=chosen();bool valid=e.error.empty(),idle=session.mode==Mode::Idle;
+        panel(14,151,392,64);
+        section(displayName(e),210,198);
+        hint(valid?fmt::format("{}  /  {}  /  {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):e.error,210,178);
+        hint(date(e.created),210,162);
+        action(m_buttonMenu,"Play macro",210,124,384,[this]{openSelected(true);},true,valid&&idle,34);
+        btn("Load",112,85,188,[this]{openSelected(false);},false,valid&&idle);
+        btn("Edit",308,85,188,[this]{openSelected(false);if(auto editor=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))editor->show();},false,valid&&idle);
+        btn("Back to macros",112,47,188,[this]{openPage(Page::Library);});
+        btn("Manage file",308,47,188,[this]{openPage(Page::Manage);});
+    }
+    void manage(){
+        auto e=chosen();bool valid=e.error.empty();
+        section(displayName(e),210,203);hint("Manage this saved macro.",210,183);
+        btn("Rename",112,151,188,[this]{rename(false);});
+        btn("Duplicate",308,151,188,[this]{rename(true);},false,valid);
+        btn("Export",112,113,188,[this]{
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+            auto path=chosen().path;if(!shrub_native_export(path.string().c_str()))throw std::runtime_error("Could not open iOS export picker");
+#else
+            exportReplay(precision::readMacro(chosen().path));
+#endif
+        },false,valid);
+        btn(favorite(e.path)?"Remove star":"Star macro",308,113,188,[this]{setFavorite(selected,!favorite(selected));refresh();},favorite(e.path));
+        btn("Move to Trash",112,75,188,[this]{remove();});
+        btn("Back",308,75,188,[this]{openPage(Page::Details);});
+    }
+    void toolPage(){
+        section("Playback tools",210,203);
+        for(int i=0;i<3;++i){float v=i==0?.25f:i==1?.5f:1.f;
+            btn(fmt::format("{}x",v),77+i*133,172,122,[this,v]{session.speed=v;if(v!=1.f)protectIfRequested(PlayLayer::get());refresh();},session.speed==v);
+        }
+        btn(session.stepping?"Unfreeze":"Freeze",112,138,188,[this]{session.stepping=!session.stepping;session.pendingSteps=0;if(session.stepping)protectIfRequested(PlayLayer::get());refresh();},session.stepping);
+        btn("Step one frame",308,138,188,[this]{session.pendingSteps=1;notice="Resume to advance one frame.";refresh();},false,session.stepping);
+        btn("Edit current macro",112,100,188,[this]{if(auto editor=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))editor->show();},false,session.mode==Mode::Idle&&!session.replay.inputs.empty());
+        btn("Branch playback",308,100,188,[this]{NameDialog::show("Name branched take",session.name.substr(0,65)+" branch",[self=Ref(this)](std::string name){controlBranch(name);self->notice="Resume to record new inputs.";self->refresh();});},false,session.mode==Mode::Play&&!capture.active()&&!session.endApplied);
+        btn("Video recorder",112,62,188,[this]{openPage(Page::Capture);});
+        btn("Recorded path",308,62,188,[this]{openPage(Page::Showcase);});
+        hint("Tools are optional. Use Home for normal recording and playback.",210,30);
     }
     void videoPage(){
         auto panel=CCLayerColor::create({29,39,52,255},392,111);panel->setPosition({14,102});content->addChild(panel);
@@ -268,6 +297,9 @@ class Manager : public ActionPopup {
         btn("Recorded path",109,30,178,[this]{page=Page::Showcase;refresh();});
         btn("Export last video",311,30,178,[this]{
             auto source=capture.path;if(!capture.ready()||source.empty()||!std::filesystem::exists(source))throw std::runtime_error("No completed video in this session");
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+            if(!shrub_native_export(source.string().c_str()))throw std::runtime_error("Could not open iOS video export");return;
+#endif
             async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="Gameplay video",.files={"*"+capture.extension()}}}}),[source](file::PickResult result){
                 if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
                 try{auto dest=std::filesystem::path(result.unwrap()->string());if(dest.extension()!=source.extension())dest+=source.extension().string();if(std::filesystem::exists(dest))throw std::runtime_error("Choose a new filename");std::filesystem::copy_file(source,dest);alert("Video exported");}
@@ -292,6 +324,10 @@ class Manager : public ActionPopup {
         label(fmt::format("{} samples  |  Cyan P1  /  Amber P2",r.probes.size()),210,51,.43f);
         action(m_buttonMenu,"Export GIF",100,28,110,[this]{
             auto replay=session.replay;
+#ifdef MACROSHRUB_NATIVE_CAPTURE
+            auto folder=directory()/"Exports";std::filesystem::create_directories(folder);auto path=folder/"Recorded path.gif";for(unsigned i=2;std::filesystem::exists(path);++i)path=folder/("Recorded path ("+std::to_string(i)+").gif");
+            precision::writeTraceGif(path,replay);if(!shrub_native_export(path.string().c_str()))throw std::runtime_error("Could not open iOS GIF export");return;
+#endif
             async::spawn(file::pick(file::PickMode::SaveFile,file::FilePickOptions{.filters={{.description="Animated trajectory GIF",.files={"*.gif"}}}}),[replay=std::move(replay)](file::PickResult result){
                 if(!result){alert(result.unwrapErr());return;}if(!result.unwrap())return;
                 try{auto path=std::filesystem::path(result.unwrap()->string());if(path.extension()!=".gif")path+=".gif";precision::writeTraceGif(path,replay);alert("Animated trajectory exported (not gameplay footage)");}
@@ -300,21 +336,31 @@ class Manager : public ActionPopup {
         },true);
     }
     void settings() {
-        auto panel=CCLayerColor::create({29,39,52,255},394,178);panel->setPosition({13,20});content->addChild(panel);
-        label("Recording and playback",210,202,.65f);
-        btn("End: "+endBehavior,113,169,186,[this]{endBehavior=endBehavior=="Release"?"Hold":endBehavior=="Hold"?"Pause":"Release";Mod::get()->setSettingValue<std::string>("end-behavior",endBehavior);refresh();});
-        btn(hitboxes?"Hitboxes: on":"Hitboxes: off",309,169,186,[this]{Mod::get()->setSettingValue<bool>("hitboxes",!hitboxes);refresh();},hitboxes);
-        auto automatic=Mod::get()->getSettingValue<bool>("auto-safe-mode"),manual=Mod::get()->getSettingValue<bool>("safe-mode");
-        btn(automatic?"Auto protection: on":"Auto protection: off",113,133,186,[this,automatic]{Mod::get()->setSettingValue<bool>("auto-safe-mode",!automatic);refresh();},automatic);
-        btn(manual?"Always protect: on":"Always protect: off",309,133,186,[this,manual]{Mod::get()->setSettingValue<bool>("safe-mode",!manual);refresh();},manual);
-        btn("Replay diagnostics",113,97,186,[]{alert(fmt::format("Timing misses: {}\nPosition mismatches: {}\n{}\n{}",session.lateInputs,session.positionMismatches,session.firstMismatch.empty()?"No divergence detected":session.firstMismatch,session.error.empty()?"No reported errors":session.error));});
-        btn("Restore Trash",309,97,186,[this]{restoreTrash();});
-        btn("Export current macro",113,61,186,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
-        btn("Help",309,61,186,[]{alert("Recorder: record, play, or branch a take.\nLibrary: browse, rename, and export macros.\nEditor: edit and splice inputs.\nShowcase: capture actual gameplay or preview recorded paths.");});
-        action(m_buttonMenu,stopOnDesync?"Stop on desync: on":"Stop on desync: off",113,33,186,[this]{Mod::get()->setSettingValue<bool>("stop-on-desync",!stopOnDesync);refresh();},stopOnDesync,true,22);
-        action(m_buttonMenu,"Compatibility",309,33,186,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback. Other timing-changing mods may also conflict.":"Standalone CBF is not loaded. MacroShrub uses fixed physics ticks; other timing-changing mods may conflict.");},false,true,22);
+        section("Safe Mode",210,203);
+        auto mode=safetyMode();
+        btn("Auto",77,173,122,[this]{setSafetyMode("Auto");refresh();},mode=="Auto");
+        btn("On",210,173,122,[this]{setSafetyMode("On");refresh();},mode=="On");
+        btn("Off",343,173,122,[this]{
+            createQuickPopup("Turn off Safe Mode?","Applies after a full level restart. Assisted runs may save progress. Use Auto to prevent this.","Cancel","Turn off",[self=Ref(this)](FLAlertLayer*,bool yes){if(yes){setSafetyMode("Off");self->refresh();}});
+        },mode=="Off");
+        hint(mode=="Auto"?"Protects assisted attempts automatically.":mode=="On"?"Protects every attempt.":"MacroShrub protection disabled for new attempts.",210,148);
+        hint(session.protectedAttempt?"This attempt stays protected until a full restart.":"No active MacroShrub protection.",210,132);
+        btn(secretMode()?"Secret Mode: On":"Secret Mode: Off",210,100,384,[this]{Mod::get()->setSettingValue<bool>("secret-mode",!secretMode());refresh();},secretMode());
+        hint("When enabled, tap the right quarter of the pause screen 5 times.",210,78);
+        btn("Restore Trash",112,45,188,[this]{restoreTrash();});
+        btn("More settings",308,45,188,[this]{openPage(Page::SettingsAdvanced);});
+    }
+    void advancedSettings(){
+        section("Advanced settings",210,203);
+        btn("End: "+endBehavior,112,169,188,[this]{endBehavior=endBehavior=="Release"?"Hold":endBehavior=="Hold"?"Pause":"Release";Mod::get()->setSettingValue<std::string>("end-behavior",endBehavior);refresh();});
+        btn(hitboxes?"Hitboxes: on":"Hitboxes: off",308,169,188,[this]{Mod::get()->setSettingValue<bool>("hitboxes",!hitboxes);refresh();},hitboxes);
+        btn(stopOnDesync?"Stop on desync: on":"Stop on desync: off",112,132,188,[this]{Mod::get()->setSettingValue<bool>("stop-on-desync",!stopOnDesync);refresh();},stopOnDesync);
+        btn("Replay diagnostics",308,132,188,[]{alert(fmt::format("Timing misses: {}\\nPosition mismatches: {}\\n{}\\n{}",session.lateInputs,session.positionMismatches,session.firstMismatch.empty()?"No divergence detected":session.firstMismatch,session.error.empty()?"No reported errors":session.error));});
+        btn("Compatibility",112,95,188,[]{auto cbf=Loader::get()->getLoadedMod("syzzi.click_between_frames");alert(cbf?"Standalone CBF is loaded. Disable its input processing before recording or playback.":"Standalone CBF is not loaded. Timing-changing mods may still conflict.");});
+        btn("Export current macro",308,95,188,[this]{exportReplay(session.replay);},false,!session.replay.inputs.empty());
+        btn("Back",210,52,188,[this]{openPage(Page::Settings);});
     }
 public:
-    static Manager* create(){auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}p->schedule(schedule_selector(Manager::pollCapture),.25f);return p;}delete p;return nullptr;}
+    static Manager* create(){if(managerOpen)return nullptr;auto p=new Manager;if(p->init(420,280,"rounded.png"_spr)){p->autorelease();p->fit(420,280);p->content=CCNode::create();p->m_mainLayer->addChild(p->content);auto remembered=std::filesystem::path(Mod::get()->getSavedValue<std::string>("library-selection","")).filename();p->selected=remembered.empty()?session.savedPath:directory()/remembered;try{p->refresh();}catch(std::exception const&e){p->notice=e.what();p->refresh();}p->schedule(schedule_selector(Manager::pollCapture),.25f);managerOpen=true;return p;}delete p;return nullptr;}
 };
 }
