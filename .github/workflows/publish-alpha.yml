@@ -1,8 +1,5 @@
 name: Publish validated alpha artifact
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/publish-alpha.yml]
   workflow_dispatch:
     inputs:
       run_id:
@@ -23,13 +20,13 @@ jobs:
         with:
           name: MacroShrub-development
           path: release
-          run-id: ${{ inputs.run_id || '49179532327' }}
+          run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
       - name: Verify successful build and package
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id || '49179532327' }}
-          TAG: ${{ inputs.tag || 'v0.1.0-alpha.8' }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/zoinkdoggie94/MacroShrub/actions/runs/$RUN_ID" > run.json
@@ -49,7 +46,7 @@ jobs:
       - name: Publish validated prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || 'v0.1.0-alpha.8' }}
+          TAG: ${{ inputs.tag }}
         run: |
           SOURCE_SHA=$(python -c 'import json; print(json.load(open("run.json"))["head_sha"])')
           if gh release view "$TAG" --repo zoinkdoggie94/MacroShrub >/dev/null 2>&1; then

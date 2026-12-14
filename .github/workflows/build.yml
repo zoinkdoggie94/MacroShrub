@@ -52,3 +52,45 @@ jobs:
         with:
           name: MacroShrub-development
           path: ${{ steps.combine.outputs.build-output }}
+
+  release:
+    name: Publish validated alpha release
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MacroShrub-development
+          path: release
+      - name: Verify release version and checksum
+        id: verify
+        run: |
+          python tools/validate_package.py release/*.geode
+          python - <<'PY'
+          import hashlib, json, os, pathlib, re, zipfile
+          p = pathlib.Path('release/zoinkdoggie94.macroshrub.geode')
+          with zipfile.ZipFile(p) as archive:
+              tag = json.loads(archive.read('mod.json'))['version']
+          assert tag == json.loads(pathlib.Path('mod.json').read_text())['version']
+          alpha = bool(re.fullmatch(r'v\d+\.\d+\.\d+-alpha\.\d+', tag))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('tag=' + tag, file=out)
+              print('alpha=' + str(alpha).lower(), file=out)
+          if alpha:
+              pathlib.Path('release/SHA256SUMS.txt').write_text(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n')
+          PY
+      - name: Publish GitHub prerelease
+        if: steps.verify.outputs.alpha == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; keeping its original assets."
+            exit 0
+          fi
+          gh release create "$TAG" release/zoinkdoggie94.macroshrub.geode release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MacroShrub $TAG" --notes-file docs/RELEASE_UI.md --prerelease
