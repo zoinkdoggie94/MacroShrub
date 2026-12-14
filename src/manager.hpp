@@ -205,7 +205,7 @@ class Manager : public ActionPopup {
     }
     void link(std::string const& s,float x,float y,float w,std::function<void()> fn){
         auto item=action(m_buttonMenu,"",x,y,w,std::move(fn),false,true,24);
-        auto bg=item->getNormalImage();if(bg)bg->setColor({22,25,31});
+        auto bg=typeinfo_cast<NineSlice*>(item->getNormalImage());if(bg)bg->setColor({22,25,31});
         textAt(item,s,w/2,12,.59f,w-6,{159,169,184});
     }
     void recorder() {
@@ -229,12 +229,12 @@ class Manager : public ActionPopup {
         if(session.mode==Mode::Record)action(m_buttonMenu,"Save & stop",210,67,372,[this]{controlStop();notice="Saved";refresh();},true,true,30);
         else if(session.mode==Mode::Play)action(m_buttonMenu,"Stop playback",210,67,372,[this]{controlStop();notice="Stopped";refresh();},true,true,30);
         else {
-            link("New recording",89,67,130,[this]{startRecording();});
-            link("Save copy",210,67,112,[this]{if(session.replay.inputs.empty())throw std::runtime_error("Record a macro first");namedSave();});
-            link("Edit",336,67,100,[this]{if(session.replay.inputs.empty())throw std::runtime_error("Choose a macro first");if(auto editor=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))editor->show();});
+            if(has){link("Save copy",114,67,150,[this]{namedSave();});
+            link("Edit",306,67,150,[this]{if(auto editor=Editor::create([self=Ref(this)]{self->scan();self->refresh();}))editor->show();});}
+            else hint("Choose Record to begin.",210,67);
         }
         auto line=CCLayerColor::create({48,52,62,255},372,1);line->setPosition({24,44});content->addChild(line);
-        leftText(content,std::string("Safe Mode  ")+safetyMode(),24,28,.52f,180,{session.protectedAttempt?static_cast<GLubyte>(107):static_cast<GLubyte>(156),session.protectedAttempt?static_cast<GLubyte>(191):static_cast<GLubyte>(166),session.protectedAttempt?static_cast<GLubyte>(166):static_cast<GLubyte>(181)});
+        leftText(content,std::string("Safe Mode  ")+safetyMode(),24,28,.52f,180,session.protectedAttempt?ccColor3B{107,191,166}:ccColor3B{156,166,181});
         if(session.protectedAttempt)textAt(content,"Protected attempt",330,28,.47f,132,{107,191,166});
         else textAt(content,status,330,28,.47f,132,{156,166,181});
     }
@@ -248,11 +248,11 @@ class Manager : public ActionPopup {
         auto pages=bounds.pages,begin=bounds.begin,end=bounds.end;
         for(size_t n=begin;n<end;++n){
             auto const&e=entries[visible[n]];float y=136.f-38.f*float(n-begin);
-            auto item=action(m_buttonMenu,"",210,y,372,[this,path=e.path]{rememberLibrary();selected=path;page=Page::Details;notice.clear();refresh();},false,true,34);
+            auto item=action(m_buttonMenu,"",184,y,320,[this,path=e.path]{rememberLibrary();selected=path;if(session.mode==Mode::Idle&&chosen().error.empty())openSelected(false);else {page=Page::Details;notice.clear();refresh();}},false,true,34);
+            action(m_buttonMenu,"...",370,y,50,[this,path=e.path]{rememberLibrary();selected=path;page=Page::Details;notice.clear();refresh();},false,true,34);
             auto title=(favorite(e.path)?"* ":"")+displayName(e);
-            leftText(item,title,12,23,.68f,330,{239,244,250});
-            leftText(item,e.error.empty()?fmt::format("{}  /  {}  /  {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable macro",12,9,.43f,330,{153,174,192});
-            textAt(item,">",350,17,.62f,18,{153,174,192});
+            leftText(item,title,12,23,.68f,296,{239,244,250});
+            leftText(item,e.error.empty()?fmt::format("{}  /  {}  /  {} inputs",e.level.empty()?"Unknown level":e.level,duration(e.ticks,e.tps),e.inputs):"Unreadable macro",12,9,.43f,296,{153,174,192});
         }
         if(visible.empty())hint(query.empty()&&!currentLevel&&!favoritesOnly?"No saved macros. Record one or import a file.":"No matching macros.",210,98);
         action(m_buttonMenu,"<",36,25,42,[this]{rememberLibrary();if(libraryPage)--libraryPage;refresh();},false,libraryPage>0,22);
